@@ -453,6 +453,7 @@ public:
 // ---- Blocks ----------------------------------------------------------------
 
 std::optional<double> first_baseline(const BlockBox& box) {
+    if (box.grid_baseline) return box.grid_baseline;
     if (!box.lines.empty()) return box.lines.front().baseline;
     for (const auto& child : box.children)
         if (auto b = first_baseline(*child)) return *b + child->y;
@@ -510,8 +511,8 @@ void solve_width(BlockBox& box, double cb_width, std::optional<double> forced_wi
 
 bool establishes_context(const BlockBox& box, bool new_context) {
     auto d = box.style->display;
-    return new_context || d == css::Display::FlowRoot || d == css::Display::Flex ||
-           d == css::Display::InlineBlock || d == css::Display::InlineFlex;
+    return new_context || d == css::Display::FlowRoot || d == css::Display::Flex || d == css::Display::Grid ||
+           is_atomic_inline(box);
 }
 
 std::u32string marker_text(css::ListStyleType type, int n) {
@@ -565,6 +566,10 @@ ContentResult layout_contents(BlockBox& box, std::optional<double> content_heigh
     double cy = box.border[kTop] + box.padding[kTop];
     if (is_flex_container(box)) {
         double height = layout_flex(box, width, content_height);
+        return {height, std::nullopt, std::nullopt, false};
+    }
+    if (is_grid_container(box)) {
+        double height = layout_grid(box, width, content_height);
         return {height, std::nullopt, std::nullopt, false};
     }
     if (box.children.empty()) {
@@ -630,7 +635,7 @@ BlockResult layout_block(BlockBox& box, double cb_width, std::optional<double> c
         solve_width(box, cb_width, std::max(0.0, *size->width - frame));
         box.margin[kLeft] = resolve(s.margin[kLeft], cb_width).value_or(0);
         box.margin[kRight] = resolve(s.margin[kRight], cb_width).value_or(0);
-    } else if (new_context && (box.style->display == css::Display::InlineBlock || box.style->display == css::Display::InlineFlex) &&
+    } else if (new_context && is_atomic_inline(box) &&
         std::holds_alternative<css::Auto>(s.width)) {
         // Shrink-to-fit (CSS 2.1 section 10.3.9).
         double frame = box.border[kLeft] + box.padding[kLeft] + box.border[kRight] + box.padding[kRight];
@@ -642,7 +647,7 @@ BlockResult layout_block(BlockBox& box, double cb_width, std::optional<double> c
     } else {
         solve_width(box, cb_width, std::nullopt);
     }
-    if (box.style->display == css::Display::InlineBlock || box.style->display == css::Display::InlineFlex) {
+    if (is_atomic_inline(box)) {
         // An inline-level box's margins are what they say, auto being 0
         // (CSS 2.1 section 10.3.9), not solved against its line.
         box.margin[kLeft] = resolve(s.margin[kLeft], cb_width).value_or(0);
@@ -700,8 +705,8 @@ BlockResult layout_block(BlockBox& box, double cb_width, std::optional<double> c
 
 Intrinsic intrinsic_widths(const BlockBox& box, bool use_width) {
     const auto& s = *box.style;
-    if (is_flex_container(box)) {
-        Intrinsic content = flex_intrinsic_widths(box);
+    if (is_flex_container(box) || is_grid_container(box)) {
+        Intrinsic content = is_flex_container(box) ? flex_intrinsic_widths(box) : grid_intrinsic_widths(box);
         double frame = s.border_width[kLeft] + s.border_width[kRight];
         for (int side : {kLeft, kRight})
             if (auto* px = std::get_if<css::Px>(&s.padding[side])) frame += px->v;

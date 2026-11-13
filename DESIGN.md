@@ -139,7 +139,7 @@ Each one is designed here in full before it's built.
 3. **CSS:** parsing style sheets, selectors, the cascade, inheritance,
    custom properties, the box model, colours and fonts, and flexbox.
    Designed in full below.
-4. **Grid:** CSS grid layout.
+4. **Grid:** CSS grid layout. Designed in full below.
 5. **Tables:** table layout, as CSS 2.1 section 17 has it.
 6. **Forms:** inputs and buttons, focus, typing, and submitting.
 7. **JavaScript:** the engine, first as a tree-walking interpreter that
@@ -538,7 +538,8 @@ and its shorthands:
 
 - Display and the box model: `display` (`none`, `block`, `inline`,
   `inline-block`, `list-item`, `flex`, `inline-flex`, `flow-root`;
-  `grid` and the table values are `block` until stages 4 and 5);
+  `grid` and `inline-grid` from stage 4; the table values are
+  `block` until stage 5);
   `margin`, `padding`, `border` (widths, styles and colours, with
   every shorthand), `border-radius`, `width`, `height`, the `min-` and
   `max-` sizes, and `box-sizing`.
@@ -624,3 +625,84 @@ text decorations, and an opacity group around an element with
 `opacity` below 1, all in CSS 2.1's painting order for blocks in
 normal flow: each box's background and border, then its children, then
 its text.
+
+## Stage 4: grid
+
+CSS Grid Layout Level 1, all of it but absolutely positioned items
+(there's no positioning yet), in `layout/grid.cpp`, with its names.
+Subgrid and masonry are later levels.
+
+### Properties
+
+- `display: grid` and `inline-grid`, which stage 3 made `block` and
+  `inline-block`.
+- `grid-template-columns` and `grid-template-rows`: `none` or a track
+  list: lengths, percentages, `fr`, `auto`, `min-content`,
+  `max-content`, `minmax()`, `fit-content()`, `repeat()` with a count
+  or with `auto-fill` or `auto-fit`, and line names in `[...]`.
+- `grid-template-areas`: strings of named and `.` cells; each name must
+  make a rectangle, or the declaration is invalid. Each area names the
+  lines at its edges `name-start` and `name-end`.
+- `grid-auto-columns`, `grid-auto-rows` (one or more track sizes,
+  repeated for implicit tracks) and `grid-auto-flow` (`row` or
+  `column`, and `dense`).
+- `grid-row-start`, `grid-row-end`, `grid-column-start` and
+  `grid-column-end`: `auto`, a line number (negative counts from the
+  end of the explicit grid), a name, a name with a number, or `span`
+  with a number or a name.
+- `justify-items` and `justify-self`, beside the existing
+  `align-items` and `align-self`; and `justify-content` and
+  `align-content` across the grid's tracks.
+- The shorthands `grid-row`, `grid-column`, `grid-area`,
+  `grid-template` and `grid`, as section 7.4, 7.8 and 8.4 expand them.
+
+### Grid items
+
+As section 6 says: each child element is an item, its `display`
+blockified; each run of text is wrapped in an anonymous item, unless
+it's only whitespace; items are in `order`-modified document order.
+
+### Layout
+
+In section 11's order:
+
+1. Placement (section 8.5): items with definite rows and columns
+   first; then items locked to a row; then the implicit grid's
+   columns; then the rest, by the auto-placement cursor, sparse or
+   dense, creating rows (or columns, for `grid-auto-flow: column`) as
+   needed. Conflicting lines are fixed as section 8.3.1 says.
+   `auto-fill` repeats as many times as fit the container's width,
+   or its `max-width`; `auto-fit` then collapses the repeated tracks
+   no item is in.
+2. The track sizing algorithm (sections 11.3 to 11.8), for columns
+   then rows: initialise base sizes and growth limits; resolve
+   intrinsic sizes from single-track items, then spanning items in
+   order of span, distributing extra space with its limits and the
+   infinitely growable rule; maximise tracks; expand `fr` tracks by
+   finding the size of an `fr`; stretch `auto` tracks. Gaps are fixed
+   tracks. Rows use the columns' sizes for each item's width. Section
+   11.1 then sizes the columns again if an item's min-content width
+   changed with its height; nothing's width depends on its height in
+   tinybrowser, so that pass is never needed and isn't there.
+   Space spread across flexible tracks goes by their flex factors,
+   even where they sum to under 1, where the spec shares part of it
+   equally.
+3. Items' automatic minimum sizes are their content-based minimum
+   size where section 6.6 says (they span an `auto`-minimum track, and
+   no flexible ones if they span several), else 0.
+4. Each item is laid out in its grid area: stretched where its
+   alignment is `normal` or `stretch` and its size is `auto`,
+   fit-content otherwise; auto margins take free space first; then
+   `justify-self` and `align-self` place it. Baseline alignment in
+   the block axis shares a baseline across a row, shimming items as
+   section 11.5 says; in the inline axis, which horizontal text has no
+   baseline in, `baseline` falls back to `start`. An item whose size
+   depends on an intrinsically sized track doesn't take part, as
+   sections 10.3 and 10.4 say.
+5. `justify-content` and `align-content` place the tracks in the
+   container, spreading gaps for the `space-*` values.
+
+A grid container's `auto` height is its rows' sum (section 5.2); its
+min-content and max-content widths are its columns' sums when sized
+under those constraints, for shrink-to-fit and flex items. Its first
+baseline is its first row's, from the first item there with one.

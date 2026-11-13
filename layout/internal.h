@@ -57,11 +57,24 @@ std::optional<double> resolve(const css::MaxSize& v, std::optional<double> basis
 inline bool is_flex_container(const BlockBox& box) {
     return box.style->display == css::Display::Flex || box.style->display == css::Display::InlineFlex;
 }
+inline bool is_grid_container(const BlockBox& box) {
+    return box.style->display == css::Display::Grid || box.style->display == css::Display::InlineGrid;
+}
+// An inline-level box that lays out as a block: inline-block,
+// inline-flex or inline-grid.
+inline bool is_atomic_inline(const BlockBox& box) {
+    auto d = box.style->display;
+    return d == css::Display::InlineBlock || d == css::Display::InlineFlex || d == css::Display::InlineGrid;
+}
 
 // Flex layout (flex.cpp): places the container's items relative to its
 // border box, and gives its content height.
 double layout_flex(BlockBox& container, double content_width, std::optional<double> content_height);
 // The container's content widths, without its own padding and border.
 Intrinsic flex_intrinsic_widths(const BlockBox& container);
+
+// Grid layout (grid.cpp), likewise.
+double layout_grid(BlockBox& container, double content_width, std::optional<double> content_height);
+Intrinsic grid_intrinsic_widths(const BlockBox& container);
 
 }  // namespace layout::internal

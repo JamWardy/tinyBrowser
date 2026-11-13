@@ -33,7 +33,13 @@ struct ColorValue {
 struct Families {
     std::vector<FontFamily> list;
 };
-using Specified = std::variant<Keyword, Length, Percentage, Number, ColorValue, Families>;
+// A value kept as its tokens, checked against its grammar when read and
+// parsed again when computing: the grid properties, whose track sizes
+// hold lengths that need the element's font size.
+struct Raw {
+    std::vector<ComponentValue> values;
+};
+using Specified = std::variant<Keyword, Length, Percentage, Number, ColorValue, Families, Raw>;
 
 // A longhand property, by its place in the property table.
 using PropertyId = int;

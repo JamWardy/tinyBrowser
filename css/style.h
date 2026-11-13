@@ -31,7 +31,7 @@ using LengthPercentage = std::variant<Px, Percent>;
 using LengthPercentageAuto = std::variant<Px, Percent, Auto>;
 using MaxSize = std::variant<Px, Percent, None>;
 
-enum class Display { None, Block, Inline, InlineBlock, ListItem, Flex, InlineFlex, FlowRoot };
+enum class Display { None, Block, Inline, InlineBlock, ListItem, Flex, InlineFlex, Grid, InlineGrid, FlowRoot };
 enum class BorderStyle { None, Hidden, Solid, Dashed, Dotted, Double, Groove, Ridge, Inset, Outset };
 enum class BoxSizing { ContentBox, BorderBox };
 enum class TextAlign { Start, End, Left, Right, Center, Justify };
@@ -59,6 +59,67 @@ struct FontFamily {
 };
 
 enum TextDecorationLine : unsigned { kUnderline = 1, kOverline = 2, kLineThrough = 4 };
+
+// ---- Grid (CSS Grid Layout 1) ----
+
+struct Fr {
+    double v;
+};
+struct MinContent {};
+struct MaxContent {};
+// One end of a track's size: a length, a percentage, a share of free
+// space, or sized by what's in it.
+using TrackBreadth = std::variant<Px, Percent, Fr, Auto, MinContent, MaxContent>;
+
+// A track's min and max sizing functions, as section 11.2 defines them
+// from what was written: "100px" is both, "1fr" is auto then 1fr,
+// minmax() gives each, and fit-content(x) is auto then max-content
+// limited to x.
+struct TrackSize {
+    TrackBreadth min = Auto{};
+    TrackBreadth max = Auto{};
+    std::optional<LengthPercentage> fit_content;
+};
+
+using LineNames = std::vector<std::u32string>;
+
+// repeat(auto-fill, ...) or repeat(auto-fit, ...), repeated at layout.
+struct AutoRepeat {
+    bool fit;              // auto-fit, whose empty repeated tracks collapse
+    size_t before_track;   // where it goes among the other tracks
+    std::vector<TrackSize> tracks;
+    std::vector<LineNames> names;  // one more than tracks
+};
+
+// A track list, other repeat()s expanded: names[i] are the names of the
+// line before tracks[i], names.back() of the last line. "none" has no
+// tracks.
+struct TrackList {
+    std::vector<TrackSize> tracks;
+    std::vector<LineNames> names{{}};
+    std::optional<AutoRepeat> auto_repeat;
+};
+
+struct GridArea {
+    int row_start, row_end, column_start, column_end;  // line indexes from 0
+};
+struct GridAreas {
+    int rows = 0, columns = 0;
+    std::map<std::u32string, GridArea> areas;
+};
+
+// A grid-row-start and the like: auto, a line, or a span.
+struct GridLineAuto {};
+struct GridLineAt {
+    int number;           // never 0; negative counts from the end
+    std::u32string name;  // only lines of this name count, if not empty
+    bool name_only;       // just a name: tries name-start or name-end first
+};
+struct GridSpan {
+    int count;
+    std::u32string name;
+};
+using GridLine = std::variant<GridLineAuto, GridLineAt, GridSpan>;
 
 // Sides in CSS's order: top, right, bottom, left.
 enum Side { kTop, kRight, kBottom, kLeft };
@@ -111,6 +172,18 @@ struct ComputedStyle {
     Alignment align_content = Alignment::Normal;
     // nullopt is "normal", which is 0 in flex containers.
     std::optional<LengthPercentage> row_gap, column_gap;
+
+    TrackList grid_template_columns, grid_template_rows;
+    GridAreas grid_template_areas;
+    std::vector<TrackSize> grid_auto_columns{TrackSize{}}, grid_auto_rows{TrackSize{}};
+    bool grid_auto_flow_column = false;  // else row
+    bool grid_auto_flow_dense = false;
+    GridLine grid_row_start = GridLineAuto{}, grid_row_end = GridLineAuto{};
+    GridLine grid_column_start = GridLineAuto{}, grid_column_end = GridLineAuto{};
+    // justify-items' legacy, its initial value, is normal here, as it is
+    // for anything but old align attributes.
+    Alignment justify_items = Alignment::Normal;
+    Alignment justify_self = Alignment::Auto;
 
     // Custom properties, by name, as their tokens.
     std::map<std::u32string, std::vector<ComponentValue>> custom;

@@ -112,6 +112,9 @@ struct BlockBox {
     std::vector<Line> lines;
     std::vector<InlinePiece> inline_pieces;  // on its lines
     std::optional<Marker> marker;
+    // A grid container's first baseline, from its border box's top: its
+    // first row's, which needn't be its first child's.
+    std::optional<double> grid_baseline;
 
     bool is_anonymous() const { return element == nullptr; }
     double content_width() const {

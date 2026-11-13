@@ -4,6 +4,8 @@
 
 #include "css/properties.h"
 
+#include "css/grid_values.h"
+
 #include <algorithm>
 #include <cmath>
 #include <functional>
@@ -40,6 +42,12 @@ public:
     bool at_end() { return !peek(); }
     size_t save() const { return i_; }
     void restore(size_t i) { i_ = i; }
+    // What's left, which a whole-value grammar takes.
+    V rest() {
+        V out(v_.begin() + std::min(i_, v_.size()), v_.end());
+        i_ = v_.size();
+        return out;
+    }
 
 private:
     const V& v_;
@@ -356,6 +364,25 @@ Alignment alignment_of(const std::u32string& k) {
     return Alignment::Normal;
 }
 
+// Grid track sizes' lengths, computed for an element.
+LengthResolver resolver_for(const ComputedStyle& s, const ComputeContext& c) {
+    return [&s, &c](const Token& t) -> std::optional<LengthPercentage> {
+        if (t.is(T::Percentage)) return Percent{t.number};
+        if (auto length = length_from(t)) return Px{to_px(*length, s.font_size, c)};
+        return std::nullopt;
+    };
+}
+
+// The same, for checking a value's grammar when it's read, before
+// there's an element to compute for.
+LengthResolver resolver_for_checking() {
+    return [](const Token& t) -> std::optional<LengthPercentage> {
+        if (t.is(T::Percentage)) return Percent{t.number};
+        if (length_from(t)) return Px{0};
+        return std::nullopt;
+    };
+}
+
 constexpr std::u32string_view kSides[] = {U"top", U"right", U"bottom", U"left"};
 constexpr std::u32string_view kCorners[] = {U"top-left", U"top-right", U"bottom-right", U"bottom-left"};
 
@@ -407,8 +434,9 @@ std::vector<Property> build_table() {
                      // Grid and tables are blocks until stages 4 and 5.
                      if (k == U"none") s.display = Display::None;
                      else if (k == U"inline") s.display = Display::Inline;
-                     else if (k == U"inline-block" || k == U"inline-grid" || k == U"inline-table")
-                         s.display = Display::InlineBlock;
+                     else if (k == U"inline-block" || k == U"inline-table") s.display = Display::InlineBlock;
+                     else if (k == U"grid") s.display = Display::Grid;
+                     else if (k == U"inline-grid") s.display = Display::InlineGrid;
                      else if (k == U"list-item") s.display = Display::ListItem;
                      else if (k == U"flex") s.display = Display::Flex;
                      else if (k == U"inline-flex") s.display = Display::InlineFlex;
@@ -742,6 +770,63 @@ std::vector<Property> build_table() {
     };
     gap(U"row-gap", &ComputedStyle::row_gap);
     gap(U"column-gap", &ComputedStyle::column_gap);
+
+    align(U"justify-items", U"normal", &ComputedStyle::justify_items,
+          {U"normal", U"stretch", U"baseline", U"center", U"start", U"end", U"self-start", U"self-end",
+           U"flex-start", U"flex-end", U"left", U"right", U"legacy"});
+    align(U"justify-self", U"auto", &ComputedStyle::justify_self,
+          {U"auto", U"normal", U"stretch", U"baseline", U"center", U"start", U"end", U"self-start", U"self-end",
+           U"flex-start", U"flex-end", U"left", U"right"});
+
+    // The grid properties, kept as tokens until computing (see Raw).
+    auto grid = [&](std::u32string name, std::u32string initial,
+                    std::function<bool(const V&, const LengthResolver&)> valid,
+                    std::function<void(const V&, ComputedStyle&, const LengthResolver&)> set, Copy copy) {
+        t.push_back({name, false, initial,
+                     [valid](Cursor& c) -> std::optional<Specified> {
+                         V values = c.rest();
+                         if (!valid(values, resolver_for_checking())) return std::nullopt;
+                         return Raw{std::move(values)};
+                     },
+                     [set](const Specified& v, ComputedStyle& s, const ComputeContext& c) {
+                         set(std::get<Raw>(v).values, s, resolver_for(s, c));
+                     },
+                     copy});
+    };
+    auto track_list = [&](std::u32string name, TrackList ComputedStyle::*field) {
+        grid(name, U"none", [](const V& v, const LengthResolver& r) { return parse_track_list(v, r).has_value(); },
+             [field](const V& v, ComputedStyle& s, const LengthResolver& r) { s.*field = *parse_track_list(v, r); },
+             [field](ComputedStyle& s, const ComputedStyle& p) { s.*field = p.*field; });
+    };
+    track_list(U"grid-template-columns", &ComputedStyle::grid_template_columns);
+    track_list(U"grid-template-rows", &ComputedStyle::grid_template_rows);
+    grid(U"grid-template-areas", U"none", [](const V& v, const LengthResolver&) { return parse_grid_areas(v).has_value(); },
+         [](const V& v, ComputedStyle& s, const LengthResolver&) { s.grid_template_areas = *parse_grid_areas(v); },
+         [](ComputedStyle& s, const ComputedStyle& p) { s.grid_template_areas = p.grid_template_areas; });
+    auto auto_tracks = [&](std::u32string name, std::vector<TrackSize> ComputedStyle::*field) {
+        grid(name, U"auto", [](const V& v, const LengthResolver& r) { return parse_track_sizes(v, r).has_value(); },
+             [field](const V& v, ComputedStyle& s, const LengthResolver& r) { s.*field = *parse_track_sizes(v, r); },
+             [field](ComputedStyle& s, const ComputedStyle& p) { s.*field = p.*field; });
+    };
+    auto_tracks(U"grid-auto-columns", &ComputedStyle::grid_auto_columns);
+    auto_tracks(U"grid-auto-rows", &ComputedStyle::grid_auto_rows);
+    grid(U"grid-auto-flow", U"row", [](const V& v, const LengthResolver&) { return parse_auto_flow(v).has_value(); },
+         [](const V& v, ComputedStyle& s, const LengthResolver&) {
+             std::tie(s.grid_auto_flow_column, s.grid_auto_flow_dense) = *parse_auto_flow(v);
+         },
+         [](ComputedStyle& s, const ComputedStyle& p) {
+             s.grid_auto_flow_column = p.grid_auto_flow_column;
+             s.grid_auto_flow_dense = p.grid_auto_flow_dense;
+         });
+    auto line = [&](std::u32string name, GridLine ComputedStyle::*field) {
+        grid(name, U"auto", [](const V& v, const LengthResolver&) { return parse_grid_line(v).has_value(); },
+             [field](const V& v, ComputedStyle& s, const LengthResolver&) { s.*field = *parse_grid_line(v); },
+             [field](ComputedStyle& s, const ComputedStyle& p) { s.*field = p.*field; });
+    };
+    line(U"grid-row-start", &ComputedStyle::grid_row_start);
+    line(U"grid-row-end", &ComputedStyle::grid_row_end);
+    line(U"grid-column-start", &ComputedStyle::grid_column_start);
+    line(U"grid-column-end", &ComputedStyle::grid_column_end);
     return t;
 }
 
@@ -818,6 +903,78 @@ std::optional<std::array<Specified, 3>> border_side(Cursor& c) {
     if (!width && !style && !colour_value) return std::nullopt;
     return std::array<Specified, 3>{width ? *width : Keyword{U"medium"}, style ? *style : Keyword{U"none"},
                                     colour_value ? *colour_value : Keyword{U"currentcolor"}};
+}
+
+Token make_ident(std::u32string name) {
+    Token t;
+    t.type = T::Ident;
+    t.value = std::move(name);
+    return t;
+}
+V ident(std::u32string name) { return V{ComponentValue{make_ident(std::move(name))}}; }
+
+// grid-template (section 7.4): none; rows / columns; or rows of area
+// strings, each with its line names and size, then / columns.
+std::optional<Longhands> grid_template(const V& values) {
+    auto check = resolver_for_checking();
+    std::vector<const ComponentValue*> items;
+    for (const auto& v : values)
+        if (!v.is_whitespace()) items.push_back(&v);
+    if (items.size() == 1 && items[0]->token() && items[0]->token()->is_ident(U"none"))
+        return Longhands{{id(U"grid-template-rows"), Raw{ident(U"none")}},
+                         {id(U"grid-template-columns"), Raw{ident(U"none")}},
+                         {id(U"grid-template-areas"), Raw{ident(U"none")}}};
+    auto parts = split_at_slashes(values);
+    bool has_strings = std::any_of(values.begin(), values.end(), [](const auto& v) { return v.is(T::String); });
+    if (!has_strings) {
+        if (parts.size() != 2 || !parse_track_list(parts[0], check) || !parse_track_list(parts[1], check))
+            return std::nullopt;
+        return Longhands{{id(U"grid-template-rows"), Raw{parts[0]}},
+                         {id(U"grid-template-columns"), Raw{parts[1]}},
+                         {id(U"grid-template-areas"), Raw{ident(U"none")}}};
+    }
+    if (parts.size() > 2) return std::nullopt;
+    // Each string is a row: names before it, its size after (auto if
+    // none), then names after.
+    V rows, areas;
+    bool size_seen = true, names_after = false;
+    for (const auto& v : parts[0]) {
+        if (v.is_whitespace()) continue;
+        if (v.is(T::String)) {
+            if (!size_seen) rows.push_back({make_ident(U"auto")});
+            areas.push_back(v);
+            size_seen = false;
+            names_after = false;
+        } else if (v.block() && v.block()->open == T::LeftSquare) {
+            if (areas.empty() && names_after) return std::nullopt;
+            if (!areas.empty() && !size_seen) {
+                rows.push_back({make_ident(U"auto")});
+                size_seen = true;
+            }
+            rows.push_back(v);
+            names_after = true;
+        } else {
+            if (size_seen || areas.empty()) return std::nullopt;
+            rows.push_back(v);
+            size_seen = true;
+        }
+    }
+    if (!size_seen) rows.push_back({make_ident(U"auto")});
+    V columns = parts.size() == 2 ? parts[1] : ident(U"none");
+    // The columns can't use repeat(), so they line up with the strings.
+    for (const auto& v : columns)
+        if (v.function()) {
+            std::u32string name = v.function()->name;
+            for (char32_t& c : name) c = lower(c);
+            if (name == U"repeat") return std::nullopt;
+        }
+    if (!parse_grid_areas(areas) || !parse_track_list(rows, check) || !parse_track_list(columns, check))
+        return std::nullopt;
+    for (const auto& v : rows)
+        if (v.function() && lowered(v.function()->name) == U"repeat") return std::nullopt;
+    return Longhands{{id(U"grid-template-rows"), Raw{rows}},
+                     {id(U"grid-template-columns"), Raw{columns}},
+                     {id(U"grid-template-areas"), Raw{areas}}};
 }
 
 const std::unordered_map<std::u32string, Shorthand>& shorthands() {
@@ -1011,6 +1168,91 @@ const std::unordered_map<std::u32string, Shorthand>& shorthands() {
                                return Longhands{{id(U"flex-direction"), direction ? *direction : Keyword{U"row"}},
                                                 {id(U"flex-wrap"), wrap ? *wrap : Keyword{U"nowrap"}}};
                            }};
+        // grid-row and grid-column: start / end, an end left out being
+        // the start's name if it's only a name, else auto (section 8.4).
+        auto lone_name = [](const V& v) {
+            auto line = parse_grid_line(v);
+            auto* at = line ? std::get_if<GridLineAt>(&*line) : nullptr;
+            return at && at->name_only;
+        };
+        auto line_pair = [&](std::u32string start, std::u32string end) {
+            m[U"grid-" + start.substr(0, start.find('-'))] = {
+                ids_of({U"grid-" + start, U"grid-" + end}),
+                [start, end, lone_name](Cursor& c) -> std::optional<Longhands> {
+                    auto parts = split_at_slashes(c.rest());
+                    if (parts.size() > 2) return std::nullopt;
+                    for (const auto& part : parts)
+                        if (!parse_grid_line(part)) return std::nullopt;
+                    V second = parts.size() == 2 ? parts[1] : lone_name(parts[0]) ? parts[0] : ident(U"auto");
+                    return Longhands{{id(U"grid-" + start), Raw{parts[0]}}, {id(U"grid-" + end), Raw{second}}};
+                }};
+        };
+        line_pair(U"row-start", U"row-end");
+        line_pair(U"column-start", U"column-end");
+        m[U"grid-area"] = {ids_of({U"grid-row-start", U"grid-column-start", U"grid-row-end", U"grid-column-end"}),
+                           [lone_name](Cursor& c) -> std::optional<Longhands> {
+                               auto parts = split_at_slashes(c.rest());
+                               if (parts.size() > 4) return std::nullopt;
+                               for (const auto& part : parts)
+                                   if (!parse_grid_line(part)) return std::nullopt;
+                               // Each left out copies the one it pairs with if
+                               // that's only a name, else is auto.
+                               auto copy_or_auto = [&](const V& from) { return lone_name(from) ? from : ident(U"auto"); };
+                               while (parts.size() < 4) {
+                                   size_t i = parts.size();
+                                   parts.push_back(i == 1 ? copy_or_auto(parts[0]) : copy_or_auto(parts[i - 2]));
+                               }
+                               return Longhands{{id(U"grid-row-start"), Raw{parts[0]}},
+                                                {id(U"grid-column-start"), Raw{parts[1]}},
+                                                {id(U"grid-row-end"), Raw{parts[2]}},
+                                                {id(U"grid-column-end"), Raw{parts[3]}}};
+                           }};
+
+        m[U"grid-template"] = {ids_of({U"grid-template-rows", U"grid-template-columns", U"grid-template-areas"}),
+                               [](Cursor& c) -> std::optional<Longhands> { return grid_template(c.rest()); }};
+        m[U"grid"] = {ids_of({U"grid-template-rows", U"grid-template-columns", U"grid-template-areas",
+                              U"grid-auto-rows", U"grid-auto-columns", U"grid-auto-flow"}),
+                      [](Cursor& c) -> std::optional<Longhands> {
+                          V values = c.rest();
+                          auto defaults = [](Longhands out, V rows, V columns, V flow) {
+                              out.push_back({id(U"grid-auto-rows"), Raw{rows}});
+                              out.push_back({id(U"grid-auto-columns"), Raw{columns}});
+                              out.push_back({id(U"grid-auto-flow"), Raw{flow}});
+                              return out;
+                          };
+                          if (auto t = grid_template(values)) return defaults(*t, ident(U"auto"), ident(U"auto"), ident(U"row"));
+                          // rows / auto-flow dense? columns?, or auto-flow
+                          // dense? rows? / columns (section 7.8).
+                          auto parts = split_at_slashes(values);
+                          if (parts.size() != 2) return std::nullopt;
+                          for (int side = 0; side < 2; side++) {
+                              V flow_part = parts[side];
+                              bool auto_flow = false, dense = false;
+                              V sizes;
+                              for (const auto& v : flow_part) {
+                                  if (v.token() && v.token()->is_ident(U"auto-flow") && !auto_flow) auto_flow = true;
+                                  else if (v.token() && v.token()->is_ident(U"dense") && !dense) dense = true;
+                                  else sizes.push_back(v);
+                              }
+                              if (!auto_flow) continue;
+                              bool column = side == 1;
+                              V flow = ident(column ? U"column" : U"row");
+                              if (dense) flow.push_back({make_ident(U"dense")});
+                              V explicit_tracks = parts[1 - side];
+                              bool no_sizes = std::all_of(sizes.begin(), sizes.end(), [](const auto& v) { return v.is_whitespace(); });
+                              V auto_sizes = no_sizes ? ident(U"auto") : sizes;
+                              if (!parse_track_list(explicit_tracks, resolver_for_checking()) ||
+                                  !parse_track_sizes(auto_sizes, resolver_for_checking()))
+                                  return std::nullopt;
+                              Longhands out{{id(column ? U"grid-template-rows" : U"grid-template-columns"), Raw{explicit_tracks}},
+                                            {id(column ? U"grid-template-columns" : U"grid-template-rows"), Raw{ident(U"none")}},
+                                            {id(U"grid-template-areas"), Raw{ident(U"none")}}};
+                              return column ? defaults(out, ident(U"auto"), auto_sizes, flow)
+                                            : defaults(out, auto_sizes, ident(U"auto"), flow);
+                          }
+                          return std::nullopt;
+                      }};
+
         m[U"gap"] = {ids_of({U"row-gap", U"column-gap"}), [](Cursor& c) -> std::optional<Longhands> {
                          auto row = prop(U"row-gap").parse(c);
                          if (!row) return std::nullopt;

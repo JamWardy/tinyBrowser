@@ -107,9 +107,17 @@ Part 3, flexbox:
 
 ## Stage 4: grid
 
-- [ ] Design it in `DESIGN.md`, after reading the spec for it
-- [ ] Grid layout
-- [ ] Try it by hand
+As in `DESIGN.md`:
+
+- [x] Design it in `DESIGN.md`, after reading the spec for it
+- [x] The grid properties and shorthands, in `css/properties.cpp`
+- [x] Grid items in the box tree
+- [x] Placement, with areas, named lines and auto-placement, in
+      `layout/grid.cpp`
+- [x] The track sizing algorithm
+- [x] Item alignment, baselines and content alignment, and the
+      container's sizes and baseline
+- [ ] Try it by hand: the shop's three pages against Chrome
 
 ## Stage 5: tables
 

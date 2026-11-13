@@ -10,7 +10,8 @@ namespace {
 using css::Display;
 
 bool is_block_level(Display d) {
-    return d == Display::Block || d == Display::ListItem || d == Display::Flex || d == Display::FlowRoot;
+    return d == Display::Block || d == Display::ListItem || d == Display::Flex || d == Display::Grid ||
+           d == Display::FlowRoot;
 }
 
 // An anonymous box's style: its parent's inherited properties, and
@@ -48,8 +49,9 @@ public:
         add_decoration(*box->style, decorations);
         box->decorations = decorations;
 
-        if (box->style->display == Display::Flex || box->style->display == Display::InlineFlex) {
-            add_flex_items(element, *box, decorations, link);
+        Display d = box->style->display;
+        if (d == Display::Flex || d == Display::InlineFlex || d == Display::Grid || d == Display::InlineGrid) {
+            add_container_items(element, *box, decorations, link);
             return box;
         }
         std::vector<FlowItem> flow;
@@ -59,10 +61,11 @@ public:
     }
 
 private:
-    // CSS Flexbox 1 section 4: each child element is a flex item, laid
-    // out as a block whatever its display; each run of text is wrapped
-    // in an anonymous item, unless it's only whitespace.
-    void add_flex_items(const dom::Element& element, BlockBox& box, const std::vector<Decoration>& decorations,
+    // Flex and grid items, as CSS Flexbox 1 section 4 and CSS Grid 1
+    // section 6 make them alike: each child element is an item, laid out
+    // as a block whatever its display; each run of text is wrapped in an
+    // anonymous item, unless it's only whitespace.
+    void add_container_items(const dom::Element& element, BlockBox& box, const std::vector<Decoration>& decorations,
                         const dom::Element* link) {
         std::unique_ptr<BlockBox> text_item;
         bool text_visible = false;
@@ -170,7 +173,8 @@ private:
                 auto block = block_for(*element, decorations, inner_link);
                 if (s.display == Display::ListItem) block->list_ordinal = ++ordinal;
                 flow.push_back(std::move(block));
-            } else if (s.display == Display::InlineBlock || s.display == Display::InlineFlex) {
+            } else if (s.display == Display::InlineBlock || s.display == Display::InlineFlex ||
+                       s.display == Display::InlineGrid) {
                 // Decorations don't reach into atomic inlines.
                 auto block = block_for(*element, {}, inner_link);
                 flow.push_back(InlineItem{Atomic{block.get()}});
