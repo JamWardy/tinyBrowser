@@ -135,7 +135,7 @@ Each one is designed here in full before it's built.
    tokeniser, and the page's text printed. Designed in full below.
 2. **The DOM, layout and drawing:** tree construction, block and
    inline layout with line wrapping, painting into a window,
-   scrolling, and following links.
+   scrolling, and following links. Designed in full below.
 3. **CSS:** parsing style sheets, selectors, the cascade, inheritance,
    custom properties, the box model, colours and fonts, and flexbox.
 4. **Grid:** CSS grid layout.
@@ -165,7 +165,7 @@ tinybrowser/tinybrowser http://localhost:8080/
 ```
 
 It takes one URL, prints the page's text to standard output, and
-exits. A URL that doesn't parse, one that isn't `http:`, or a network
+exits. (Stage 2 shows the page in a window instead.) A URL that doesn't parse, one that isn't `http:`, or a network
 error is reported on standard error, with exit status 1. A reply such
 as a `404` is still a page, and its text is printed, as a browser
 shows a server's error page.
@@ -273,8 +273,8 @@ until a token comes out.
   first, so `&notin;` is `∉` and `&notit;` is `¬it;`.
 - Parse errors aren't reported; the tokeniser does what the spec says
   to after each one, and carries on.
-- `<![CDATA[` is always a bogus comment, as nothing is foreign content
-  (SVG or MathML) until there's a tree.
+- `<![CDATA[` starts a CDATA section only in SVG or MathML, which tree
+  construction tells the tokeniser; elsewhere it's a bogus comment.
 
 The tokeniser's state is also changed from outside, by tree
 construction, after some start tags: to RCDATA for `title` and
@@ -290,4 +290,150 @@ construction: it switches the tokeniser's state after those start
 tags, and prints the character tokens, except those in `script`,
 `style` and `title`. Each run of whitespace becomes one newline if it
 holds one, and one space if not, so the page's text keeps roughly the
-lines the HTML had.
+lines the HTML had. Stage 2 replaces it with the window.
+
+## Stage 2: the DOM, layout and drawing
+
+### Running it
+
+```
+tinybrowser/tinybrowser http://localhost:8080/
+```
+
+It opens a window showing the page, titled with the page's `<title>`
+(or its URL if it has none). Clicking a link loads it in the same
+window; Cmd-[ goes back to the page before; Cmd-Q quits. A page that
+can't be loaded shows the error as its text, as Chrome shows an error
+page in the tab rather than closing it.
+
+### The DOM
+
+`dom/` holds the document's nodes, as WHATWG DOM names them: the
+document, doctypes, elements, text, comments, processing
+instructions, and document fragments (for a `template`'s contents).
+An element has a namespace (HTML, SVG or MathML), a local name and
+attributes; an attribute may have a namespace and prefix too, as
+`xlink:href` does.
+
+- The document owns every node it creates, in one list, and the tree
+  links them with plain pointers, so moving a node, as the parser does
+  with misnested tags, is only relinking. Nodes live as long as their
+  document, as in Blink, where the garbage collector frees them.
+- Strings are code points (`std::u32string`), as everywhere else here.
+  The DOM's are UTF-16; that matters once scripts can see them, in
+  stage 6.
+
+### Tree construction
+
+`html/tree_builder.cpp` is the HTML spec's tree construction (section
+13.2.6), with its names: the insertion modes, all 21; the stack of
+open elements and its scopes; the list of active formatting elements
+with its markers, its Noah's Ark clause and reconstructing; the
+adoption agency algorithm; foster parenting for content misplaced in
+tables; generating implied end tags; resetting the insertion mode; the
+`template` insertion modes; and foreign content, so `<svg>` and
+`<math>` and what's in them get their namespaces and their tag and
+attribute names' proper case. It switches the tokeniser's state
+itself now, in place of `main.cpp`.
+
+What's left out, all of it for features tinybrowser doesn't have yet:
+
+- Scripting: scripts don't run, so parsing never pauses for one, and
+  the parser runs with scripting disabled, which makes `noscript`'s
+  contents show.
+- Fragment parsing (`innerHTML`), until stage 6.
+- The parts that serve features from later in the spec's list: the
+  Sanitizer API, custom elements, declarative shadow roots, and
+  `template` patching (`<template for>`).
+- Changing the encoding on a `<meta charset>`, as only UTF-8 is read.
+- Copying the chosen `<option>` into a `<selectedcontent>`, which the
+  option element does as it's inserted, not the parser; that's for
+  stage 5.
+- Quirks mode is worked out from the DOCTYPE and kept on the
+  document, but nothing uses it until there's CSS, except the one rule
+  in tree construction that needs it (`<table>` closing a `<p>`).
+
+### Boxes
+
+Before CSS there are no style sheets, so each element's `display` comes
+from the HTML spec's Rendering section, the defaults its user agent
+style sheet gives:
+
+- None: `area`, `base`, `basefont`, `datalist`, `head`, `link`,
+  `meta`, `noembed`, `noframes`, `param`, `rp`, `script`, `style`,
+  `template`, `title`; any element with a `hidden` attribute (other
+  than `hidden=until-found` and `embed`); `<input type=hidden>`; and a
+  `dialog` without `open`.
+- Block: `html`, `body`, `address`, `blockquote`, `center`, `dialog`,
+  `div`, `figure`, `figcaption`, `footer`, `form`, `header`, `hr`,
+  `legend`, `listing`, `main`, `p`, `plaintext`, `pre`, `search`,
+  `xmp`, `article`, `aside`, `h1` to `h6`, `hgroup`, `nav`, `section`,
+  `dir`, `dd`, `dl`, `dt`, `menu`, `ol`, `ul`, `li`, `fieldset`,
+  `details` and `summary`. `li` is `list-item` in the spec; it has no
+  marker until CSS.
+- Tables: `table` and its parts are blocks for now, so a table's cells
+  stack down the page. No stage lays out tables yet.
+- Everything else, `button` and `input` included, is inline. Form
+  controls are drawn as controls in stage 5.
+- SVG and MathML elements are inline too, and any text in them shows,
+  as nothing draws SVG or MathML.
+- `pre`, `listing`, `plaintext` and `xmp` keep their whitespace and
+  don't wrap (`white-space: pre`), as the Rendering section says.
+- Links, `a` and `area` with an `href`, are blue (`#0000EE`) and
+  underlined, the Rendering section's `:link` rule: the one piece of
+  styling before CSS, so links can be seen to be clicked.
+
+The box tree follows CSS 2.1's visual formatting model (section 9.2):
+an element whose `display` is none makes no boxes, nor do its
+children; a block's children are either all blocks or all inline,
+with runs of inline content beside a block wrapped in anonymous block
+boxes; and an inline element holding a block is broken around it, the
+pieces each side in their own anonymous blocks.
+
+### Layout
+
+`layout/` lays the boxes out as CSS 2.1's normal flow does, with no
+floats or positioning, and, until CSS, no margins, borders or padding:
+
+- A block is as wide as the block it's in, the outermost as wide as
+  the window, and as tall as what's in it; blocks stack down the page.
+- Text is laid out in line boxes across the block, as CSS Text 3 says:
+  whitespace collapses first (a run of spaces, tabs and newlines is one
+  space, and spaces at the start and end of a line go), then lines
+  break at spaces, before a word that won't fit. A word longer than
+  the line overflows it. In `white-space: pre`, newlines break lines
+  and nothing else does.
+- Text is Times at 16px, in one size and weight until CSS. A line is as
+  tall as the font's own line spacing (its ascent, descent and line
+  gap, from CoreText): CSS 2.1 leaves `line-height: normal` to the
+  browser.
+- Layout gives each box its position and size, and each line its
+  pieces of text, with the link each is in, if any, for clicking. These
+  are kept on the boxes; Chromium keeps them apart, as the fragment
+  tree.
+- It runs again when the window is resized.
+
+### Paint and the window
+
+`paint/` walks the fragment tree and makes the display list: text to
+draw at a point, in a colour, and lines for underlines.
+
+`platform/` is the only Objective-C++: an `NSApplication` with a menu
+(for Cmd-Q), an `NSWindow`, and a view that draws the display list
+with CoreGraphics and CoreText. It measures text for layout with
+CoreText too. It knows nothing of HTML; the rest talks to it through
+`platform/platform.h`: run the window, set its title, redraw, and
+callbacks for a new width, a click and going back.
+
+- Scrolling: the scroll wheel and trackpad move the page, kept between
+  the top and the bottom of what was laid out.
+- Clicking: the click's point, plus the scroll, is found in the
+  fragment tree; if it's on a link, the link's `href` is parsed against
+  the document's URL and loaded. A `<base href>` is ignored.
+- History: a list of the URLs visited, and where in it the window is.
+  Going back loads the page again from the network, as there's no
+  cache; a link followed after going back drops the pages ahead, as
+  in Chrome.
+- Following a link to the same page with another fragment loads it
+  again from the top; scrolling to the fragment's element waits for
+  later.

@@ -148,6 +148,10 @@ public:
     // Tree construction switches the state after some start tags.
     void set_state(State state) { state_ = state; }
 
+    // Whether tree construction's adjusted current node is SVG or
+    // MathML, where <![CDATA[ starts a CDATA section.
+    void set_in_foreign_content(bool foreign) { in_foreign_content_ = foreign; }
+
 private:
     void step();
 
@@ -180,6 +184,7 @@ private:
     State return_state_ = State::Data;
     std::deque<Token> pending_;
     bool eof_emitted_ = false;
+    bool in_foreign_content_ = false;
 
     std::variant<StartTag, EndTag> tag_;
     std::optional<Attribute> attribute_;

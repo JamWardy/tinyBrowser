@@ -751,11 +751,13 @@ void Tokeniser::step() {
             pos_ += 7;
             state_ = S::Doctype;
         } else if (next_chars_are(U"[CDATA[", false)) {
-            // Only foreign content (SVG, MathML) has CDATA sections, and
-            // there's none without a tree.
             pos_ += 7;
-            comment_ = {U"[CDATA["};
-            state_ = S::BogusComment;
+            if (in_foreign_content_) {
+                state_ = S::CdataSection;
+            } else {
+                comment_ = {U"[CDATA["};
+                state_ = S::BogusComment;
+            }
         } else {
             comment_ = {};
             state_ = S::BogusComment;

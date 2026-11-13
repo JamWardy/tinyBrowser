@@ -1,69 +1,91 @@
-// tinybrowser URL: fetches the page and, until stage 2, prints its text.
+// tinybrowser URL: opens a window on the page.
 
 #include <cstdio>
-#include <iostream>
 
 #include "html/input.h"
-#include "html/tokeniser.h"
+#include "html/tree_builder.h"
+#include "layout/layout.h"
 #include "net/http.h"
 #include "net/url.h"
+#include "paint/paint.h"
+#include "platform/platform.h"
 #include "util/utf8.h"
 
 namespace {
 
-using html::Tokeniser;
-
-bool is_ascii_whitespace(char32_t c) {
-    return c == '\t' || c == '\n' || c == '\f' || c == '\r' || c == ' ';
-}
-
-// Stands in for tree construction until stage 2: switches the tokeniser's
-// state after the start tags the spec says to, and keeps the text that
-// isn't in script, style or title.
-std::u32string page_text(std::u32string input) {
-    Tokeniser tokeniser(std::move(input));
-    std::u32string text;
-    // The element whose text is skipped, while inside one.
-    std::optional<std::u32string> skipping;
-
-    for (;;) {
-        html::Token token = tokeniser.next();
-        if (std::holds_alternative<html::EndOfFile>(token)) break;
-
-        if (auto* start = std::get_if<html::StartTag>(&token)) {
-            const std::u32string& name = start->name;
-            if (name == U"title" || name == U"textarea") {
-                tokeniser.set_state(Tokeniser::State::Rcdata);
-            } else if (name == U"style" || name == U"xmp" || name == U"iframe" ||
-                       name == U"noembed" || name == U"noframes") {
-                tokeniser.set_state(Tokeniser::State::Rawtext);
-            } else if (name == U"script") {
-                tokeniser.set_state(Tokeniser::State::ScriptData);
-            } else if (name == U"plaintext") {
-                tokeniser.set_state(Tokeniser::State::Plaintext);
-            }
-            if (name == U"script" || name == U"style" || name == U"title") skipping = name;
-        } else if (auto* end = std::get_if<html::EndTag>(&token)) {
-            if (skipping == end->name) skipping.reset();
-        } else if (auto* character = std::get_if<html::Character>(&token)) {
-            if (!skipping) text += character->c;
-        }
+// One window's page and its history.
+class Browser : public platform::Page {
+public:
+    void navigate(const net::Url& url) {
+        // Following a link after going back drops the pages ahead.
+        if (!history_.empty()) history_.resize(index_ + 1);
+        history_.push_back(url);
+        index_ = history_.size() - 1;
+        load(url);
     }
 
-    // Each run of whitespace becomes a newline if it holds one, else a space.
-    std::u32string out;
-    for (size_t i = 0; i < text.size();) {
-        if (!is_ascii_whitespace(text[i])) {
-            out += text[i++];
-            continue;
-        }
-        bool newline = false;
-        while (i < text.size() && is_ascii_whitespace(text[i])) newline |= text[i++] == '\n';
-        if (!out.empty()) out += newline ? '\n' : ' ';
+    void back() override {
+        if (index_ == 0) return;
+        index_--;
+        load(history_[index_]);
     }
-    while (!out.empty() && is_ascii_whitespace(out.back())) out.pop_back();
-    return out;
-}
+
+    void layout(double width) override {
+        if (!boxes_) {
+            display_list_.clear();
+            return;
+        }
+        layout::layout_tree(*boxes_, width);
+        display_list_ = paint::paint_tree(*boxes_);
+    }
+
+    double height() const override { return boxes_ ? boxes_->height : 0; }
+
+    const paint::DisplayList& display_list() const override { return display_list_; }
+
+    void click(double x, double y) override {
+        if (!boxes_) return;
+        const dom::Element* link = layout::link_at(*boxes_, x, y);
+        if (!link) return;
+        auto url = net::parse_url(*link->attribute(U"href"), &document_->url());
+        if (url) navigate(*url);
+    }
+
+private:
+    void load(const net::Url& url) {
+        try {
+            net::Response response = net::fetch(url);
+            std::u32string input = html::input_stream(response.header("Content-Type"), response.body);
+            document_ = html::parse(std::move(input), response.url);
+        } catch (const std::runtime_error& e) {
+            document_ = html::parse(error_page(e.what()), url);
+        }
+        std::u32string title = document_->title();
+        platform::set_title(title.empty() ? url.serialise() : util::utf8_encode(title));
+        boxes_ = layout::build_box_tree(*document_);
+        platform::page_changed();
+    }
+
+    // As Chrome shows an error page in the tab, here the error is the page.
+    static std::u32string error_page(const std::string& message) {
+        std::u32string escaped;
+        for (char32_t c : util::utf8_decode(message)) {
+            if (c == '&')
+                escaped += U"&amp;";
+            else if (c == '<')
+                escaped += U"&lt;";
+            else
+                escaped += c;
+        }
+        return U"<!doctype html><title>Can't load the page</title><p>tinybrowser: " + escaped;
+    }
+
+    std::vector<net::Url> history_;
+    size_t index_ = 0;
+    std::unique_ptr<dom::Document> document_;
+    std::unique_ptr<layout::BlockBox> boxes_;
+    paint::DisplayList display_list_;
+};
 
 }  // namespace
 
@@ -72,23 +94,13 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "usage: tinybrowser URL\n");
         return 2;
     }
-
     auto url = net::parse_url(util::utf8_decode(argv[1]));
     if (!url) {
         std::fprintf(stderr, "tinybrowser: not a URL: %s\n", argv[1]);
         return 1;
     }
-
-    try {
-        net::Response response = net::fetch(*url);
-        std::u32string input = html::input_stream(response.header("Content-Type"), response.body);
-        std::cout << util::utf8_encode(page_text(std::move(input))) << "\n";
-    } catch (const net::NetworkError& e) {
-        std::fprintf(stderr, "tinybrowser: %s\n", e.what());
-        return 1;
-    } catch (const html::UnsupportedPage& e) {
-        std::fprintf(stderr, "tinybrowser: %s\n", e.what());
-        return 1;
-    }
+    Browser browser;
+    browser.navigate(*url);
+    platform::run(browser);
     return 0;
 }

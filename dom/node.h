@@ -1,0 +1,154 @@
+#pragma once
+
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "net/url.h"
+
+namespace dom {
+
+enum class Namespace { None, Html, Svg, MathMl, XLink, Xml, Xmlns };
+
+class Document;
+class Element;
+
+class Node {
+public:
+    enum class Type { Document, DocumentType, DocumentFragment, Element, Text, Comment, ProcessingInstruction };
+
+    virtual ~Node() = default;
+    Node(const Node&) = delete;
+    Node& operator=(const Node&) = delete;
+
+    Type type() const { return type_; }
+    Document& document() const { return *document_; }
+    Node* parent() const { return parent_; }
+    const std::vector<Node*>& children() const { return children_; }
+    Node* last_child() const { return children_.empty() ? nullptr : children_.back(); }
+    Node* previous_sibling() const;
+
+    // child must have no parent; before must be one of this node's
+    // children, or null to append.
+    void insert_before(Node* child, Node* before);
+    void append_child(Node* child) { insert_before(child, nullptr); }
+    void remove_child(Node* child);
+
+    // Whether this is node or one of its ancestors.
+    bool is_inclusive_ancestor_of(const Node* node) const;
+
+    Element* as_element();
+    const Element* as_element() const;
+
+protected:
+    Node(Type type, Document* document) : type_(type), document_(document) {}
+
+private:
+    Type type_;
+    Document* document_;
+    Node* parent_ = nullptr;
+    std::vector<Node*> children_;
+};
+
+struct Attribute {
+    Namespace ns = Namespace::None;
+    std::u32string prefix;
+    std::u32string local_name;
+    std::u32string value;
+};
+
+class DocumentFragment : public Node {
+public:
+    explicit DocumentFragment(Document* document) : Node(Type::DocumentFragment, document) {}
+};
+
+class Element : public Node {
+public:
+    Element(Document* document, Namespace ns, std::u32string local_name)
+        : Node(Type::Element, document), ns_(ns), local_name_(std::move(local_name)) {}
+
+    Namespace ns() const { return ns_; }
+    const std::u32string& local_name() const { return local_name_; }
+    // An HTML element with this local name.
+    bool is_html(std::u32string_view name) const { return ns_ == Namespace::Html && local_name_ == name; }
+
+    const std::vector<Attribute>& attributes() const { return attributes_; }
+    // By name, for attributes without a namespace.
+    std::optional<std::u32string> attribute(std::u32string_view name) const;
+    bool has_attribute(std::u32string_view name) const { return attribute(name).has_value(); }
+    void append_attribute(Attribute attribute) { attributes_.push_back(std::move(attribute)); }
+
+    // A template's contents, which its children are parsed into.
+    DocumentFragment* template_contents() const { return template_contents_; }
+    void set_template_contents(DocumentFragment* contents) { template_contents_ = contents; }
+
+private:
+    Namespace ns_;
+    std::u32string local_name_;
+    std::vector<Attribute> attributes_;
+    DocumentFragment* template_contents_ = nullptr;
+};
+
+class DocumentType : public Node {
+public:
+    DocumentType(Document* document, std::u32string name, std::u32string public_id, std::u32string system_id)
+        : Node(Type::DocumentType, document),
+          name(std::move(name)),
+          public_id(std::move(public_id)),
+          system_id(std::move(system_id)) {}
+    std::u32string name, public_id, system_id;
+};
+
+class Text : public Node {
+public:
+    Text(Document* document, std::u32string data) : Node(Type::Text, document), data(std::move(data)) {}
+    std::u32string data;
+};
+
+class Comment : public Node {
+public:
+    Comment(Document* document, std::u32string data) : Node(Type::Comment, document), data(std::move(data)) {}
+    std::u32string data;
+};
+
+class ProcessingInstruction : public Node {
+public:
+    ProcessingInstruction(Document* document, std::u32string target, std::u32string data)
+        : Node(Type::ProcessingInstruction, document), target(std::move(target)), data(std::move(data)) {}
+    std::u32string target, data;
+};
+
+class Document : public Node {
+public:
+    enum class Mode { NoQuirks, Quirks, LimitedQuirks };
+
+    explicit Document(net::Url url) : Node(Type::Document, this), url_(std::move(url)) {}
+
+    const net::Url& url() const { return url_; }
+    Mode mode() const { return mode_; }
+    void set_mode(Mode mode) { mode_ = mode; }
+
+    // Every node the document makes is kept here, for as long as the
+    // document lives, whether or not it's in the tree.
+    template <typename T, typename... Args>
+    T* create(Args&&... args) {
+        auto node = std::make_unique<T>(this, std::forward<Args>(args)...);
+        T* raw = node.get();
+        nodes_.push_back(std::move(node));
+        return raw;
+    }
+
+    Element* document_element() const;
+    // The first title element's text, with whitespace stripped and
+    // collapsed, as the HTML spec's document.title does.
+    std::u32string title() const;
+
+private:
+    net::Url url_;
+    Mode mode_ = Mode::NoQuirks;
+    std::vector<std::unique_ptr<Node>> nodes_;
+};
+
+}  // namespace dom
