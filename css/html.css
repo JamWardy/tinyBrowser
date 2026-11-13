@@ -1,0 +1,141 @@
+/* The default style sheet: the HTML spec's Rendering section (15.3), for
+   the elements and properties tinybrowser supports, with its logical
+   properties written as their horizontal left-to-right equivalents
+   (margin-block is margin-top and margin-bottom). The form control
+   rules, which the spec leaves to the browser, are Chrome's html.css.
+   Parsed into the user-agent origin. */
+
+/* 15.3.1 Hidden elements */
+area, base, basefont, datalist, head, link, meta, noembed,
+noframes, param, rp, script, style, template, title {
+  display: none;
+}
+[hidden]:not([hidden=until-found i]):not(embed) { display: none; }
+input[type=hidden i] { display: none !important; }
+
+/* 15.3.2 The page (body's margins are presentational hints) */
+html, body { display: block; }
+
+/* 15.3.3 Flow content */
+address, blockquote, center, dialog, div, figure, figcaption, footer, form,
+header, hr, legend, listing, main, p, plaintext, pre, search, xmp {
+  display: block;
+}
+blockquote, figure, listing, p, plaintext, pre, xmp {
+  margin-top: 1em; margin-bottom: 1em;
+}
+blockquote, figure { margin-left: 40px; margin-right: 40px; }
+address { font-style: italic; }
+listing, plaintext, pre, xmp {
+  font-family: monospace; white-space: pre;
+}
+dialog:not([open]) { display: none; }
+center { text-align: center; }
+
+/* 15.3.4 Phrasing content */
+cite, dfn, em, i, var { font-style: italic; }
+b, strong { font-weight: bolder; }
+code, kbd, samp, tt { font-family: monospace; }
+big { font-size: larger; }
+small { font-size: smaller; }
+sub, sup { font-size: smaller; }
+u, ins { text-decoration: underline; }
+s, strike, del { text-decoration: line-through; }
+mark { background-color: yellow; color: black; }
+:link { color: #0000EE; }
+:link { text-decoration: underline; }
+nobr { white-space: nowrap; }
+
+/* 15.3.6 Sections and headings */
+article, aside, h1, h2, h3, h4, h5, h6, hgroup, nav, section {
+  display: block;
+}
+h1, h2, h3, h4, h5, h6 { font-weight: bold; }
+h1 { margin-top: 0.67em; margin-bottom: 0.67em; font-size: 2.00em; }
+h2 { margin-top: 0.83em; margin-bottom: 0.83em; font-size: 1.50em; }
+h3 { margin-top: 1.00em; margin-bottom: 1.00em; font-size: 1.17em; }
+h4 { margin-top: 1.33em; margin-bottom: 1.33em; font-size: 1.00em; }
+h5 { margin-top: 1.67em; margin-bottom: 1.67em; font-size: 0.83em; }
+h6 { margin-top: 2.33em; margin-bottom: 2.33em; font-size: 0.67em; }
+
+/* 15.3.7 Lists */
+dir, dd, dl, dt, menu, ol, ul { display: block; }
+li { display: list-item; }
+dir, dl, menu, ol, ul { margin-top: 1em; margin-bottom: 1em; }
+:is(dir, dl, menu, ol, ul) :is(dir, dl, menu, ol, ul) {
+  margin-top: 0; margin-bottom: 0;
+}
+dd { margin-left: 40px; }
+dir, menu, ol, ul { padding-left: 40px; }
+ol { list-style-type: decimal; }
+dir, menu, ul { list-style-type: disc; }
+:is(dir, menu, ol, ul) :is(dir, menu, ul) { list-style-type: circle; }
+:is(dir, menu, ol, ul) :is(dir, menu, ol, ul) :is(dir, menu, ul) {
+  list-style-type: square;
+}
+
+/* 15.3.8 Tables: blocks until stage 5 lays them out. */
+table { display: table; box-sizing: border-box; }
+caption { display: table-caption; text-align: center; }
+colgroup { display: table-column-group; }
+col { display: table-column; }
+thead { display: table-header-group; }
+tbody { display: table-row-group; }
+tfoot { display: table-footer-group; }
+tr { display: table-row; }
+td, th { display: table-cell; }
+td, th { padding: 1px; }
+th { font-weight: bold; }
+
+/* 15.3.11 The hr element */
+hr {
+  color: gray;
+  border-style: inset;
+  border-width: 1px;
+  margin: 0.5em auto;
+}
+
+/* 15.3.12 The fieldset and legend elements */
+fieldset {
+  display: block;
+  margin-left: 2px; margin-right: 2px;
+  border: groove 2px ThreeDFace;
+  padding: 0.35em 0.75em 0.625em;
+}
+legend { padding-left: 2px; padding-right: 2px; }
+
+/* 15.5.5 The details and summary elements */
+details, summary { display: block; }
+
+/* Form controls, as Chrome's html.css has them without its newer
+   appearance: base styles. */
+input, textarea, select, button {
+  margin: 0;
+  color: FieldText;
+  line-height: normal;
+  display: inline-block;
+  text-align: start;
+  /* Standing in for Chrome's -webkit-small-control font. */
+  font-size: 13.333px;
+  font-family: system-ui;
+}
+input {
+  padding: 1px 0;
+  border: 2px inset #767676;
+  background-color: Field;
+}
+textarea {
+  white-space: pre-wrap;
+  font-family: monospace;
+  border: 1px solid #767676;
+  background-color: Field;
+  padding: 2px;
+}
+button {
+  box-sizing: border-box;
+  text-align: center;
+  padding: 1px 6px;
+  border: 2px outset ButtonBorder;
+  background-color: ButtonFace;
+  color: ButtonText;
+}

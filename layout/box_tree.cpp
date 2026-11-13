@@ -1,6 +1,5 @@
-#include <algorithm>
-#include <initializer_list>
-#include <string_view>
+// The box tree, as CSS 2.1 section 9.2 makes it from the elements'
+// computed display.
 
 #include "layout/box.h"
 
@@ -8,130 +7,154 @@ namespace layout {
 
 namespace {
 
-bool one_of(std::u32string_view s, std::initializer_list<std::u32string_view> names) {
-    return std::find(names.begin(), names.end(), s) != names.end();
+using css::Display;
+
+bool is_block_level(Display d) {
+    return d == Display::Block || d == Display::ListItem || d == Display::Flex || d == Display::FlowRoot;
 }
 
-bool ascii_iequals(std::u32string_view a, std::u32string_view b) {
-    auto lower = [](char32_t c) { return c >= 'A' && c <= 'Z' ? c + 0x20 : c; };
-    if (a.size() != b.size()) return false;
-    for (size_t i = 0; i < a.size(); i++)
-        if (lower(a[i]) != lower(b[i])) return false;
-    return true;
+// An anonymous box's style: its parent's inherited properties, and
+// initial values for the rest, as CSS 2.1 section 9.2.1.1 says.
+std::unique_ptr<css::ComputedStyle> anonymous_style(const css::ComputedStyle& parent) {
+    auto s = std::make_unique<css::ComputedStyle>();
+    s->display = Display::Block;
+    s->color = parent.color;
+    s->font_family = parent.font_family;
+    s->font_size = parent.font_size;
+    s->font_weight = parent.font_weight;
+    s->italic = parent.italic;
+    s->line_height = parent.line_height;
+    s->text_align = parent.text_align;
+    s->white_space = parent.white_space;
+    s->list_style_type = parent.list_style_type;
+    s->list_style_position = parent.list_style_position;
+    s->custom = parent.custom;
+    s->border_color = {parent.color, parent.color, parent.color, parent.color};
+    s->text_decoration_color = parent.color;
+    return s;
 }
 
-// What the boxes inside an element inherit from it.
-struct Context {
-    bool preserve_whitespace = false;
-    const dom::Element* link = nullptr;
-};
+using FlowItem = std::variant<std::unique_ptr<BlockBox>, InlineItem>;
 
 class Builder {
 public:
-    std::unique_ptr<BlockBox> block_for(const dom::Element& element, Context context) {
+    explicit Builder(const css::StyleMap& styles) : styles_(styles) {}
+
+    std::unique_ptr<BlockBox> block_for(const dom::Element& element, std::vector<Decoration> decorations,
+                                        const dom::Element* link) {
         auto box = std::make_unique<BlockBox>();
         box->element = &element;
-        if (element.ns() == dom::Namespace::Html &&
-            one_of(element.local_name(), {U"pre", U"listing", U"plaintext", U"xmp"}))
-            context.preserve_whitespace = true;
+        box->style = &style_of(element);
+        add_decoration(*box->style, decorations);
+        box->decorations = decorations;
 
-        // The flow of blocks and inline content, before any anonymous
-        // blocks are made.
-        std::vector<std::variant<std::unique_ptr<BlockBox>, InlineItem>> flow;
-        add_children(element, context, flow);
-
-        bool has_blocks = std::any_of(flow.begin(), flow.end(), [](const auto& item) {
-            return std::holds_alternative<std::unique_ptr<BlockBox>>(item);
-        });
-        if (!has_blocks) {
-            for (auto& item : flow) box->inline_content.push_back(std::move(std::get<InlineItem>(item)));
-            return box;
-        }
-        // Runs of inline content between blocks go in anonymous blocks.
-        std::unique_ptr<BlockBox> anonymous;
-        for (auto& item : flow) {
-            if (auto* block = std::get_if<std::unique_ptr<BlockBox>>(&item)) {
-                if (anonymous) box->children.push_back(std::move(anonymous));
-                box->children.push_back(std::move(*block));
-            } else {
-                if (!anonymous) anonymous = std::make_unique<BlockBox>();
-                anonymous->inline_content.push_back(std::move(std::get<InlineItem>(item)));
-            }
-        }
-        if (anonymous) box->children.push_back(std::move(anonymous));
+        std::vector<FlowItem> flow;
+        add_children(element, *box, decorations, link, flow);
+        sort_flow(*box, std::move(flow));
         return box;
     }
 
 private:
-    // An inline element's children join its parent's flow, so a block
-    // inside an inline element ends up beside the inline content around
-    // it, breaking the inline element around it as CSS 2.1 says.
-    void add_children(const dom::Node& parent, Context context,
-                      std::vector<std::variant<std::unique_ptr<BlockBox>, InlineItem>>& flow) {
+    const css::ComputedStyle& style_of(const dom::Element& e) { return *styles_.at(&e); }
+
+    static void add_decoration(const css::ComputedStyle& s, std::vector<Decoration>& decorations) {
+        if (s.text_decoration_line) decorations.push_back({s.text_decoration_line, s.text_decoration_color});
+    }
+
+    // A block's children are blocks or inline content, so runs of inline
+    // content beside blocks go into anonymous blocks; an inline element
+    // that a block splits is closed before it and opened again after.
+    void sort_flow(BlockBox& box, std::vector<FlowItem> flow) {
+        bool has_blocks = false;
+        for (const auto& item : flow) has_blocks = has_blocks || std::holds_alternative<std::unique_ptr<BlockBox>>(item);
+        if (!has_blocks) {
+            for (auto& item : flow) box.inline_content.push_back(std::move(std::get<InlineItem>(item)));
+            return;
+        }
+        std::unique_ptr<BlockBox> anonymous;
+        std::vector<InlineBox*> open;
+        auto start_anonymous = [&] {
+            anonymous = std::make_unique<BlockBox>();
+            anonymous->own_style = anonymous_style(*box.style);
+            anonymous->style = anonymous->own_style.get();
+            anonymous->decorations = box.decorations;
+            for (InlineBox* inline_box : open) anonymous->inline_content.push_back(InlineStart{inline_box, false});
+        };
+        auto finish_anonymous = [&] {
+            if (!anonymous) return;
+            for (auto it = open.rbegin(); it != open.rend(); ++it)
+                anonymous->inline_content.push_back(InlineEnd{*it, false});
+            box.children.push_back(std::move(anonymous));
+        };
+        for (auto& item : flow) {
+            if (auto* block = std::get_if<std::unique_ptr<BlockBox>>(&item)) {
+                finish_anonymous();
+                box.children.push_back(std::move(*block));
+                continue;
+            }
+            if (!anonymous) start_anonymous();
+            InlineItem& inline_item = std::get<InlineItem>(item);
+            if (auto* start = std::get_if<InlineStart>(&inline_item)) open.push_back(start->box);
+            if (std::holds_alternative<InlineEnd>(inline_item)) open.pop_back();
+            anonymous->inline_content.push_back(std::move(inline_item));
+        }
+        finish_anonymous();
+        // The inline boxes and atomic blocks stay owned by the box that
+        // made them.
+    }
+
+    void add_children(const dom::Element& parent, BlockBox& owner, const std::vector<Decoration>& decorations,
+                      const dom::Element* link, std::vector<FlowItem>& flow) {
+        const css::ComputedStyle& parent_style = style_of(parent);
+        int ordinal = 0;
         for (const dom::Node* child : parent.children()) {
             if (child->type() == dom::Node::Type::Text) {
-                flow.push_back(TextRun{static_cast<const dom::Text*>(child)->data, context.preserve_whitespace,
-                                       context.link});
+                flow.push_back(InlineItem{TextRun{static_cast<const dom::Text*>(child)->data, &parent_style, link,
+                                                  decorations}});
                 continue;
             }
             const dom::Element* element = child->as_element();
             if (!element) continue;
-            switch (display_of(*element)) {
-            case Display::None:
-                break;
-            case Display::Block:
-                flow.push_back(block_for(*element, context));
-                break;
-            case Display::Inline: {
-                if (element->is_html(U"br")) {
-                    flow.push_back(LineBreak{});
-                    break;
-                }
-                Context inner = context;
-                if ((element->is_html(U"a") || element->is_html(U"area")) && element->has_attribute(U"href"))
-                    inner.link = element;
-                add_children(*element, inner, flow);
-                break;
-            }
+            const css::ComputedStyle& s = style_of(*element);
+            if (s.display == Display::None) continue;
+
+            const dom::Element* inner_link = link;
+            if ((element->is_html(U"a") || element->is_html(U"area")) && element->has_attribute(U"href"))
+                inner_link = element;
+
+            if (is_block_level(s.display)) {
+                auto block = block_for(*element, decorations, inner_link);
+                if (s.display == Display::ListItem) block->list_ordinal = ++ordinal;
+                flow.push_back(std::move(block));
+            } else if (s.display == Display::InlineBlock || s.display == Display::InlineFlex) {
+                // Decorations don't reach into atomic inlines.
+                auto block = block_for(*element, {}, inner_link);
+                flow.push_back(InlineItem{Atomic{block.get()}});
+                owner.atomic_boxes.push_back(std::move(block));
+            } else if (element->is_html(U"br")) {
+                flow.push_back(InlineItem{LineBreak{&s}});
+            } else {
+                auto inline_box = std::make_unique<InlineBox>(InlineBox{element, &s});
+                InlineBox* raw = inline_box.get();
+                owner.inline_boxes.push_back(std::move(inline_box));
+                std::vector<Decoration> inner = decorations;
+                add_decoration(s, inner);
+                flow.push_back(InlineItem{InlineStart{raw, true}});
+                add_children(*element, owner, inner, inner_link, flow);
+                flow.push_back(InlineItem{InlineEnd{raw, true}});
             }
         }
     }
+
+    const css::StyleMap& styles_;
 };
 
 }  // namespace
 
-Display display_of(const dom::Element& e) {
-    // SVG and MathML aren't drawn, so their elements are inline and any
-    // text in them shows.
-    if (e.ns() != dom::Namespace::Html) return Display::Inline;
-
-    const std::u32string& n = e.local_name();
-    if (one_of(n, {U"area", U"base", U"basefont", U"datalist", U"head", U"link", U"meta", U"noembed",
-                   U"noframes", U"param", U"rp", U"script", U"style", U"template", U"title"}))
-        return Display::None;
-    if (auto hidden = e.attribute(U"hidden"); hidden && !ascii_iequals(*hidden, U"until-found") && n != U"embed")
-        return Display::None;
-    if (n == U"input") {
-        if (auto type = e.attribute(U"type"); type && ascii_iequals(*type, U"hidden")) return Display::None;
-    }
-    if (n == U"dialog" && !e.has_attribute(U"open")) return Display::None;
-
-    if (one_of(n, {U"html", U"body", U"address", U"blockquote", U"center", U"dialog", U"div", U"figure",
-                   U"figcaption", U"footer", U"form", U"header", U"hr", U"legend", U"listing", U"main", U"p",
-                   U"plaintext", U"pre", U"search", U"xmp", U"article", U"aside", U"h1", U"h2", U"h3", U"h4",
-                   U"h5", U"h6", U"hgroup", U"nav", U"section", U"dir", U"dd", U"dl", U"dt", U"menu", U"ol",
-                   U"ul", U"li", U"fieldset", U"details", U"summary"}))
-        return Display::Block;
-    // Tables are blocks until there's table layout.
-    if (one_of(n, {U"table", U"caption", U"colgroup", U"col", U"thead", U"tbody", U"tfoot", U"tr", U"td", U"th"}))
-        return Display::Block;
-    return Display::Inline;
-}
-
-std::unique_ptr<BlockBox> build_box_tree(const dom::Document& document) {
+std::unique_ptr<BlockBox> build_box_tree(const dom::Document& document, const css::StyleMap& styles) {
     const dom::Element* root = document.document_element();
-    if (!root || display_of(*root) == Display::None) return nullptr;
-    return Builder().block_for(*root, {});
+    if (!root || styles.at(root)->display == Display::None) return nullptr;
+    return Builder(styles).block_for(*root, {}, nullptr);
 }
 
 }  // namespace layout

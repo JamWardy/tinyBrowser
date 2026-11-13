@@ -1,0 +1,378 @@
+// CSS Cascade Level 5's sorting and value stages, and CSS Custom
+// Properties 1's var(), as DESIGN.md describes them.
+
+#include "css/cascade.h"
+
+#include <algorithm>
+#include <functional>
+#include <set>
+
+#include "css/hints.h"
+
+namespace css {
+
+namespace {
+
+using T = Token::Type;
+using V = std::vector<ComponentValue>;
+
+bool has_var(const V& values) {
+    for (const auto& v : values) {
+        if (const Function* f = v.function()) {
+            std::u32string name = f->name;
+            for (char32_t& c : name)
+                if (c >= 'A' && c <= 'Z') c += 0x20;
+            if (name == U"var" || has_var(f->value)) return true;
+        } else if (const SimpleBlock* b = v.block()) {
+            if (has_var(b->value)) return true;
+        }
+    }
+    return false;
+}
+
+// A value that's only a CSS-wide keyword.
+std::optional<CascadeDeclaration::Kind> wide_keyword(const V& values) {
+    const Token* only = nullptr;
+    for (const auto& v : values) {
+        if (v.is_whitespace()) continue;
+        if (only || !v.token()) return std::nullopt;
+        only = v.token();
+    }
+    if (!only) return std::nullopt;
+    using K = CascadeDeclaration::Kind;
+    if (only->is_ident(U"initial")) return K::Initial;
+    if (only->is_ident(U"inherit")) return K::Inherit;
+    if (only->is_ident(U"unset")) return K::Unset;
+    if (only->is_ident(U"revert") || only->is_ident(U"revert-layer")) return K::Revert;
+    return std::nullopt;
+}
+
+// Replaces each var() with its custom property's tokens or its
+// fallback; nullopt if one has neither.
+std::optional<V> substitute(const V& values, const std::map<std::u32string, V>& custom) {
+    V out;
+    for (const auto& v : values) {
+        if (const Function* f = v.function()) {
+            std::u32string name = f->name;
+            for (char32_t& c : name)
+                if (c >= 'A' && c <= 'Z') c += 0x20;
+            if (name == U"var") {
+                size_t i = 0;
+                while (i < f->value.size() && f->value[i].is_whitespace()) i++;
+                if (i == f->value.size() || !f->value[i].is(T::Ident)) return std::nullopt;
+                const std::u32string& property = f->value[i].token()->value;
+                if (!property.starts_with(U"--")) return std::nullopt;
+                i++;
+                while (i < f->value.size() && f->value[i].is_whitespace()) i++;
+                std::optional<V> fallback;
+                if (i < f->value.size()) {
+                    if (!f->value[i].is(T::Comma)) return std::nullopt;
+                    fallback = V(f->value.begin() + i + 1, f->value.end());
+                }
+                const V* replacement = nullptr;
+                if (auto it = custom.find(property); it != custom.end()) replacement = &it->second;
+                else if (fallback) replacement = &*fallback;
+                else return std::nullopt;
+                auto inner = substitute(*replacement, custom);
+                if (!inner) return std::nullopt;
+                out.insert(out.end(), inner->begin(), inner->end());
+                continue;
+            }
+            auto inner = substitute(f->value, custom);
+            if (!inner) return std::nullopt;
+            out.push_back({Function{f->name, std::move(*inner)}});
+        } else if (const SimpleBlock* b = v.block()) {
+            auto inner = substitute(b->value, custom);
+            if (!inner) return std::nullopt;
+            out.push_back({SimpleBlock{b->open, std::move(*inner)}});
+        } else {
+            out.push_back(v);
+        }
+    }
+    return out;
+}
+
+// The var()s a custom property's value refers to.
+void var_names(const V& values, std::set<std::u32string>& names) {
+    for (const auto& v : values) {
+        if (const Function* f = v.function()) {
+            for (const auto& arg : f->value) {
+                if (arg.is(T::Ident) && arg.token()->value.starts_with(U"--")) {
+                    names.insert(arg.token()->value);
+                    break;
+                }
+                if (!arg.is_whitespace()) break;
+            }
+            var_names(f->value, names);
+        } else if (const SimpleBlock* b = v.block()) {
+            var_names(b->value, names);
+        }
+    }
+}
+
+// Where a matched declaration sits in the cascade: higher sorts later
+// and wins.
+struct Rank {
+    int origin_importance;  // normal UA, normal author, important author, important UA
+    bool attached;          // from a style attribute
+    Specificity specificity;
+    int order;
+    auto operator<=>(const Rank&) const = default;
+};
+
+struct Matched {
+    Rank rank;
+    Origin origin;
+    const CascadeDeclaration* declaration;
+};
+
+int origin_importance(Origin origin, bool important) {
+    if (origin == Origin::UserAgent) return important ? 3 : 0;
+    return important ? 2 : 1;
+}
+
+class Cascade {
+public:
+    Cascade(const dom::Document& document, const std::vector<StyleSheet>& sheets, double vw, double vh)
+        : document_(document), sheets_(sheets), vw_(vw), vh_(vh) {}
+
+    StyleMap run() {
+        static const ComputedStyle initial;
+        if (const dom::Element* root = document_.document_element()) compute(*root, initial);
+        return std::move(styles_);
+    }
+
+private:
+    void compute(const dom::Element& element, const ComputedStyle& parent) {
+        auto style = std::make_unique<ComputedStyle>();
+        std::vector<Matched> matched = match(element);
+        // Lowest first, so a later entry for a property replaces an
+        // earlier one.
+        std::stable_sort(matched.begin(), matched.end(),
+                         [](const Matched& a, const Matched& b) { return a.rank < b.rank; });
+
+        std::vector<const Matched*> winner(property_count(), nullptr);
+        std::vector<const Matched*> ua_winner(property_count(), nullptr);  // for revert
+        std::map<std::u32string, const Matched*> custom_winner;
+        for (const Matched& m : matched) {
+            if (m.declaration->kind == CascadeDeclaration::Kind::Custom) {
+                custom_winner[m.declaration->name] = &m;
+                continue;
+            }
+            for (PropertyId id : m.declaration->longhands) {
+                winner[id] = &m;
+                if (m.origin == Origin::UserAgent) ua_winner[id] = &m;
+            }
+        }
+
+        bool is_root = !element.parent() || element.parent()->type() == dom::Node::Type::Document;
+        ComputeContext context{parent, is_root ? 16.0 : root_font_size_, vw_, vh_};
+        compute_custom(*style, parent, custom_winner);
+
+        for (PropertyId id = 0; id < property_count(); id++) {
+            const Matched* m = winner[id];
+            if (m && m->declaration->kind == CascadeDeclaration::Kind::Revert)
+                m = m->origin == Origin::Author ? ua_winner[id] : nullptr;
+            if (!m || !apply_declaration(id, *m->declaration, *style, context)) {
+                // No value from the cascade, or one invalid at
+                // computed-value time: inherited or initial.
+                if (is_inherited(id))
+                    apply_inherited(id, *style, parent);
+                else
+                    apply_initial(id, *style, context);
+            }
+        }
+        if (is_root) root_font_size_ = style->font_size;
+        for (int side = 0; side < 4; side++)
+            if (style->border_style[side] == BorderStyle::None || style->border_style[side] == BorderStyle::Hidden)
+                style->border_width[side] = 0;
+
+        const ComputedStyle& done = *style;
+        styles_[&element] = std::move(style);
+        for (const dom::Node* child : element.children())
+            if (const dom::Element* e = child->as_element()) compute(*e, done);
+    }
+
+    // False if the property should take its inherited or initial value.
+    bool apply_declaration(PropertyId id, const CascadeDeclaration& d, ComputedStyle& style,
+                           const ComputeContext& context) {
+        using K = CascadeDeclaration::Kind;
+        switch (d.kind) {
+        case K::Parsed:
+            for (const auto& [longhand, value] : d.values) {
+                if (longhand == id) {
+                    apply(id, value, style, context);
+                    return true;
+                }
+            }
+            return false;
+        case K::Initial:
+            apply_initial(id, style, context);
+            return true;
+        case K::Inherit:
+            apply_inherited(id, style, context.parent);
+            return true;
+        case K::Unset:
+        case K::Revert:
+        case K::Custom:
+            return false;
+        case K::Pending: {
+            auto substituted = substitute(d.raw, style.custom);
+            if (!substituted) return false;
+            if (auto wide = wide_keyword(*substituted)) {
+                CascadeDeclaration keyword = d;
+                keyword.kind = *wide;
+                return apply_declaration(id, keyword, style, context);
+            }
+            auto parsed = parse_property(d.name, *substituted);
+            if (!parsed) return false;
+            for (const auto& [longhand, value] : *parsed) {
+                if (longhand == id) {
+                    apply(id, value, style, context);
+                    return true;
+                }
+            }
+            return false;
+        }
+        }
+        return false;
+    }
+
+    // Custom properties inherit, then this element's own replace them,
+    // with their var()s resolved and cycles made invalid.
+    void compute_custom(ComputedStyle& style, const ComputedStyle& parent,
+                        const std::map<std::u32string, const Matched*>& winners) {
+        style.custom = parent.custom;
+        std::map<std::u32string, V> own;
+        for (const auto& [name, m] : winners) {
+            if (auto wide = wide_keyword(m->declaration->raw)) {
+                if (*wide == CascadeDeclaration::Kind::Initial) style.custom.erase(name);
+                continue;  // inherit, unset and revert keep the inherited value
+            }
+            own[name] = m->declaration->raw;
+        }
+        // Only resolved values go into the map, so a reference to one of
+        // this element's own properties waits for it to resolve, and a
+        // reference into a cycle finds nothing.
+        for (const auto& entry : own) style.custom.erase(entry.first);
+        std::vector<std::u32string> resolving;  // the chain being resolved, in order
+        std::set<std::u32string> done, in_cycle;
+        std::function<void(const std::u32string&)> resolve = [&](const std::u32string& name) {
+            if (done.count(name) || !own.count(name)) return;
+            if (auto at = std::find(resolving.begin(), resolving.end(), name); at != resolving.end()) {
+                in_cycle.insert(at, resolving.end());  // from where the chain loops back
+                return;
+            }
+            resolving.push_back(name);
+            std::set<std::u32string> uses;
+            var_names(own[name], uses);
+            for (const auto& u : uses) resolve(u);
+            resolving.pop_back();
+            done.insert(name);
+            // Every property in a cycle is invalid at computed-value time.
+            if (in_cycle.count(name)) return;
+            if (auto resolved = substitute(own[name], style.custom)) style.custom[name] = std::move(*resolved);
+        };
+        for (const auto& entry : own) resolve(entry.first);
+    }
+
+    std::vector<Matched> match(const dom::Element& element) {
+        std::vector<Matched> matched;
+        int order = 0;
+        auto add_rules = [&](const StyleSheet& sheet) {
+            for (const StyleRule& rule : sheet.rules) {
+                std::optional<Specificity> best;
+                for (const ComplexSelector& selector : rule.selectors)
+                    if (matches(selector, element)) best = std::max(best.value_or(Specificity{}), specificity(selector));
+                if (best) {
+                    for (const auto& d : rule.declarations)
+                        matched.push_back({{origin_importance(sheet.origin, d.important), false, *best, order}, sheet.origin, &d});
+                }
+                order++;
+            }
+        };
+        add_rules(user_agent_style_sheet());
+
+        // Presentational hints: author level, zero specificity, before
+        // the page's own rules.
+        hints_.push_back(prepare(presentational_hints(element)));
+        for (const auto& d : hints_.back())
+            matched.push_back({{origin_importance(Origin::Author, false), false, {}, order}, Origin::Author, &d});
+        order++;
+
+        for (const StyleSheet& sheet : sheets_) add_rules(sheet);
+
+        if (auto style = element.attribute(U"style")) {
+            hints_.push_back(prepare(parse_declarations(*style)));
+            for (const auto& d : hints_.back())
+                matched.push_back({{origin_importance(Origin::Author, d.important), true, {}, order}, Origin::Author, &d});
+        }
+        return matched;
+    }
+
+    const dom::Document& document_;
+    const std::vector<StyleSheet>& sheets_;
+    double vw_, vh_;
+    double root_font_size_ = 16;
+    StyleMap styles_;
+    // Declarations made for one element (its hints and style attribute),
+    // kept until the cascade is done.
+    std::vector<std::vector<CascadeDeclaration>> hints_;
+};
+
+}  // namespace
+
+std::vector<CascadeDeclaration> prepare(const std::vector<Declaration>& declarations) {
+    using K = CascadeDeclaration::Kind;
+    std::vector<CascadeDeclaration> out;
+    for (const Declaration& d : declarations) {
+        CascadeDeclaration c;
+        c.name = d.name;
+        c.important = d.important;
+        if (d.name.starts_with(U"--")) {
+            c.kind = K::Custom;
+            c.raw = d.value;
+            out.push_back(std::move(c));
+            continue;
+        }
+        c.longhands = longhands_of(d.name);
+        if (c.longhands.empty()) continue;  // a property tinybrowser doesn't know
+        if (auto wide = wide_keyword(d.value)) {
+            c.kind = *wide;
+        } else if (has_var(d.value)) {
+            c.kind = K::Pending;
+            c.raw = d.value;
+        } else if (auto parsed = parse_property(d.name, d.value)) {
+            c.kind = K::Parsed;
+            c.values = std::move(*parsed);
+        } else {
+            continue;  // invalid, so dropped
+        }
+        out.push_back(std::move(c));
+    }
+    return out;
+}
+
+StyleSheet make_style_sheet(std::u32string_view text, Origin origin) {
+    StyleSheet sheet{origin, {}};
+    for (const QualifiedRule& rule : parse_stylesheet(text)) {
+        auto selectors = parse_selector_list(rule.prelude);
+        if (!selectors) continue;
+        sheet.rules.push_back({std::move(*selectors), prepare(rule.declarations)});
+    }
+    return sheet;
+}
+
+const StyleSheet& user_agent_style_sheet() {
+    static const StyleSheet sheet = make_style_sheet(
+#include "css/html_css.inc"
+        , Origin::UserAgent);
+    return sheet;
+}
+
+StyleMap compute_styles(const dom::Document& document, const std::vector<StyleSheet>& author_sheets,
+                        double viewport_width, double viewport_height) {
+    return Cascade(document, author_sheets, viewport_width, viewport_height).run();
+}
+
+}  // namespace css

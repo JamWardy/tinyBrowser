@@ -5,3 +5,4 @@
 -Wextra
 -Wpedantic
 -I.
+-Ibuild

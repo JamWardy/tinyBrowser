@@ -4,7 +4,7 @@
 #import <Cocoa/Cocoa.h>
 
 #include "platform/platform.h"
-#include "platform/text_internal.h"
+#include "platform/internal.h"
 
 namespace {
 
@@ -38,13 +38,13 @@ std::string g_title = "tinybrowser";
 
 - (void)pageChanged {
     scroll_ = 0;
-    g_page->layout(self.bounds.size.width);
+    g_page->layout(self.bounds.size.width, self.bounds.size.height);
     [self setNeedsDisplay:YES];
 }
 
 - (void)setFrameSize:(NSSize)size {
     [super setFrameSize:size];
-    g_page->layout(size.width);
+    g_page->layout(size.width, size.height);
     [self clampScroll];
 }
 
@@ -53,28 +53,8 @@ std::string g_title = "tinybrowser";
     CGContextSetRGBFillColor(context, 1, 1, 1, 1);
     CGContextFillRect(context, NSRectToCGRect(dirty));
     CGContextTranslateCTM(context, 0, -scroll_);
-    // The view is flipped, so text would come out upside down without
-    // flipping it back.
-    CGContextSetTextMatrix(context, CGAffineTransformMakeScale(1, -1));
-
-    double top = scroll_ + dirty.origin.y, bottom = top + dirty.size.height;
-    for (const paint::Command& command : g_page->display_list()) {
-        if (auto* text = std::get_if<paint::DrawText>(&command)) {
-            if (text->baseline + 20 < top || text->baseline - 20 > bottom) continue;
-            CGColorRef colour =
-                CGColorCreateSRGB(text->colour.r / 255.0, text->colour.g / 255.0, text->colour.b / 255.0, 1);
-            CTLineRef line = platform::make_line(text->text, colour);
-            CGContextSetTextPosition(context, text->x, text->baseline);
-            CTLineDraw(line, context);
-            CFRelease(line);
-            CGColorRelease(colour);
-        } else {
-            const auto& rect = std::get<paint::FillRect>(command);
-            CGContextSetRGBFillColor(context, rect.colour.r / 255.0, rect.colour.g / 255.0,
-                                     rect.colour.b / 255.0, 1);
-            CGContextFillRect(context, CGRectMake(rect.x, rect.y, rect.width, rect.height));
-        }
-    }
+    double top = scroll_ + dirty.origin.y;
+    platform::draw(context, g_page->display_list(), top, top + dirty.size.height);
 }
 
 - (void)scrollWheel:(NSEvent*)event {

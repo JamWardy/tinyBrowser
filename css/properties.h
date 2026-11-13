@@ -1,0 +1,69 @@
+#pragma once
+
+#include <optional>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <variant>
+#include <vector>
+
+#include "css/parser.h"
+#include "css/style.h"
+
+namespace css {
+
+// Specified values: what a declaration says, before computing.
+enum class Unit { Px, Em, Rem, Ex, Ch, Vw, Vh };
+struct Length {
+    double value;
+    Unit unit;
+};
+struct Keyword {
+    std::u32string name;  // lowercased
+};
+struct Number {
+    double value;
+};
+struct Percentage {
+    double value;
+};
+struct ColorValue {
+    Rgba rgba;
+};
+struct Families {
+    std::vector<FontFamily> list;
+};
+using Specified = std::variant<Keyword, Length, Percentage, Number, ColorValue, Families>;
+
+// A longhand property, by its place in the property table.
+using PropertyId = int;
+
+// What computing a value needs besides the value.
+struct ComputeContext {
+    const ComputedStyle& parent;
+    double root_font_size;
+    double viewport_width;
+    double viewport_height;
+};
+
+// The longhands a property name stands for: itself if it's a longhand,
+// its longhands if a shorthand, none if unknown.
+std::vector<PropertyId> longhands_of(std::u32string_view name);
+
+// A declaration's value for a property, as its longhands' specified
+// values, or nullopt if it's invalid. CSS-wide keywords and var() are
+// the cascade's, not handled here.
+std::optional<std::vector<std::pair<PropertyId, Specified>>> parse_property(
+    std::u32string_view name, const std::vector<ComponentValue>& value);
+
+int property_count();
+bool is_inherited(PropertyId id);
+void apply(PropertyId id, const Specified& value, ComputedStyle& style, const ComputeContext& context);
+void apply_initial(PropertyId id, ComputedStyle& style, const ComputeContext& context);
+void apply_inherited(PropertyId id, ComputedStyle& style, const ComputedStyle& parent);
+
+// Colour values, which presentational hints parse too.
+std::optional<Rgba> parse_color(const ComponentValue& value);
+std::optional<Rgba> parse_color(std::u32string_view text);
+
+}  // namespace css

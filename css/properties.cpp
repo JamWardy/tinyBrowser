@@ -1,0 +1,1103 @@
+// The properties tinybrowser knows: each longhand's grammar, initial
+// value, inheritance and computing, from the spec that defines it; and
+// the shorthands, expanded into longhands as they're parsed.
+
+#include "css/properties.h"
+
+#include <algorithm>
+#include <cmath>
+#include <functional>
+#include <initializer_list>
+#include <unordered_map>
+
+namespace css {
+
+namespace {
+
+using T = Token::Type;
+using V = std::vector<ComponentValue>;
+
+char32_t lower(char32_t c) { return c >= 'A' && c <= 'Z' ? c + 0x20 : c; }
+std::u32string lowered(std::u32string_view s) {
+    std::u32string out(s);
+    for (char32_t& c : out) c = lower(c);
+    return out;
+}
+
+// Reads component values, skipping whitespace between them.
+class Cursor {
+public:
+    explicit Cursor(const V& values) : v_(values) {}
+    const ComponentValue* peek() {
+        while (i_ < v_.size() && v_[i_].is_whitespace()) i_++;
+        return i_ < v_.size() ? &v_[i_] : nullptr;
+    }
+    const ComponentValue* next() {
+        const ComponentValue* p = peek();
+        if (p) i_++;
+        return p;
+    }
+    bool at_end() { return !peek(); }
+    size_t save() const { return i_; }
+    void restore(size_t i) { i_ = i; }
+
+private:
+    const V& v_;
+    size_t i_ = 0;
+};
+
+std::optional<Length> length_from(const Token& t) {
+    if (t.is(T::Number) && t.number == 0) return Length{0, Unit::Px};
+    if (!t.is(T::Dimension)) return std::nullopt;
+    std::u32string unit = lowered(t.value);
+    double n = t.number;
+    if (unit == U"px") return Length{n, Unit::Px};
+    if (unit == U"em") return Length{n, Unit::Em};
+    if (unit == U"rem") return Length{n, Unit::Rem};
+    if (unit == U"ex") return Length{n, Unit::Ex};
+    if (unit == U"ch") return Length{n, Unit::Ch};
+    if (unit == U"vw") return Length{n, Unit::Vw};
+    if (unit == U"vh") return Length{n, Unit::Vh};
+    // Absolute units, at CSS's 96 pixels to the inch.
+    if (unit == U"in") return Length{n * 96, Unit::Px};
+    if (unit == U"pt") return Length{n * 96 / 72, Unit::Px};
+    if (unit == U"pc") return Length{n * 16, Unit::Px};
+    if (unit == U"cm") return Length{n * 96 / 2.54, Unit::Px};
+    if (unit == U"mm") return Length{n * 96 / 25.4, Unit::Px};
+    if (unit == U"q") return Length{n * 96 / 101.6, Unit::Px};
+    return std::nullopt;
+}
+
+std::optional<Specified> length_percentage(Cursor& c, bool negative = false) {
+    const ComponentValue* v = c.peek();
+    if (!v || !v->token()) return std::nullopt;
+    const Token& t = *v->token();
+    if (!negative && t.number < 0) return std::nullopt;
+    if (t.is(T::Percentage)) {
+        c.next();
+        return Percentage{t.number};
+    }
+    if (auto length = length_from(t)) {
+        c.next();
+        return *length;
+    }
+    return std::nullopt;
+}
+
+std::optional<double> number(Cursor& c, bool negative = false) {
+    const ComponentValue* v = c.peek();
+    if (!v || !v->is(T::Number)) return std::nullopt;
+    if (!negative && v->token()->number < 0) return std::nullopt;
+    c.next();
+    return v->token()->number;
+}
+
+// ---- Colours (CSS Color 4) -------------------------------------------
+
+struct NamedColour {
+    std::u32string_view name;
+    uint32_t rgb;
+};
+constexpr NamedColour kNamedColours[] = {
+#include "css/named_colours.inc"
+};
+
+// The system colours the default style sheet uses, with light-theme
+// values tinybrowser chooses, close to Chrome's.
+constexpr NamedColour kSystemColours[] = {
+    {U"canvas", 0xFFFFFF},      {U"canvastext", 0x000000}, {U"linktext", 0x0000EE},
+    {U"visitedtext", 0x551A8B}, {U"activetext", 0xFF0000}, {U"buttonface", 0xEFEFEF},
+    {U"buttontext", 0x000000},  {U"buttonborder", 0x767676}, {U"field", 0xFFFFFF},
+    {U"fieldtext", 0x000000},   {U"graytext", 0x6D6D6D},   {U"highlight", 0xB4D7FF},
+    {U"highlighttext", 0x000000}, {U"mark", 0xFFFF00},     {U"marktext", 0x000000},
+    {U"accentcolor", 0x0075FF}, {U"accentcolortext", 0xFFFFFF},
+    // Deprecated names, computing to the current ones as CSS Color 4 says.
+    {U"threedface", 0xEFEFEF},  {U"buttonhighlight", 0x767676}, {U"buttonshadow", 0x767676},
+    {U"threeddarkshadow", 0x767676}, {U"threedhighlight", 0x767676}, {U"threedlightshadow", 0x767676},
+    {U"threedshadow", 0x767676},
+};
+
+Rgba from_rgb(uint32_t rgb) {
+    return Rgba{static_cast<uint8_t>(rgb >> 16), static_cast<uint8_t>(rgb >> 8), static_cast<uint8_t>(rgb), 1};
+}
+
+uint8_t channel(double v) { return static_cast<uint8_t>(std::clamp(std::round(v), 0.0, 255.0)); }
+
+// A function's arguments: numbers, percentages and angles, split at
+// commas or spaces, with "/ alpha" in the modern syntax.
+struct ColourArguments {
+    std::vector<const Token*> values;
+    const Token* alpha = nullptr;
+};
+std::optional<ColourArguments> colour_arguments(const V& values) {
+    ColourArguments args;
+    bool commas = false, slash = false;
+    bool expect_value = true;
+    for (const auto& v : values) {
+        if (v.is_whitespace()) continue;
+        const Token* t = v.token();
+        if (!t) return std::nullopt;
+        if (t->is(T::Comma)) {
+            if (expect_value || slash) return std::nullopt;
+            commas = true;
+            expect_value = true;
+            continue;
+        }
+        if (t->is_delim('/')) {
+            if (commas || slash || args.values.size() != 3) return std::nullopt;
+            slash = true;
+            continue;
+        }
+        if (!(t->is(T::Number) || t->is(T::Percentage) || t->is(T::Dimension))) return std::nullopt;
+        if (slash) {
+            if (args.alpha) return std::nullopt;
+            args.alpha = t;
+        } else if (commas && args.values.size() == 3) {
+            args.alpha = t;
+        } else {
+            args.values.push_back(t);
+        }
+        expect_value = false;
+    }
+    if (args.values.size() != 3 || (expect_value && commas)) return std::nullopt;
+    return args;
+}
+
+std::optional<double> alpha_of(const Token* t) {
+    if (!t) return 1.0;
+    if (t->is(T::Number)) return std::clamp(t->number, 0.0, 1.0);
+    if (t->is(T::Percentage)) return std::clamp(t->number / 100, 0.0, 1.0);
+    return std::nullopt;
+}
+
+std::optional<Rgba> rgb_function(const V& values) {
+    auto args = colour_arguments(values);
+    if (!args) return std::nullopt;
+    Rgba c;
+    uint8_t* channels[] = {&c.r, &c.g, &c.b};
+    for (int i = 0; i < 3; i++) {
+        const Token* t = args->values[i];
+        if (t->is(T::Number))
+            *channels[i] = channel(t->number);
+        else if (t->is(T::Percentage))
+            *channels[i] = channel(t->number * 255 / 100);
+        else
+            return std::nullopt;
+    }
+    auto a = alpha_of(args->alpha);
+    if (!a) return std::nullopt;
+    c.a = *a;
+    return c;
+}
+
+std::optional<Rgba> hsl_function(const V& values) {
+    auto args = colour_arguments(values);
+    if (!args) return std::nullopt;
+    const Token* h = args->values[0];
+    double hue;
+    if (h->is(T::Number)) {
+        hue = h->number;
+    } else if (h->is(T::Dimension)) {
+        std::u32string unit = lowered(h->value);
+        if (unit == U"deg") hue = h->number;
+        else if (unit == U"rad") hue = h->number * 180 / M_PI;
+        else if (unit == U"grad") hue = h->number * 0.9;
+        else if (unit == U"turn") hue = h->number * 360;
+        else return std::nullopt;
+    } else {
+        return std::nullopt;
+    }
+    auto percent = [](const Token* t) -> std::optional<double> {
+        if (t->is(T::Percentage) || t->is(T::Number)) return std::clamp(t->number / 100, 0.0, 1.0);
+        return std::nullopt;
+    };
+    auto s = percent(args->values[1]), l = percent(args->values[2]);
+    auto a = alpha_of(args->alpha);
+    if (!s || !l || !a) return std::nullopt;
+    // CSS Color 4's hslToRgb.
+    hue = std::fmod(hue, 360);
+    if (hue < 0) hue += 360;
+    auto f = [&](double n) {
+        double k = std::fmod(n + hue / 30, 12);
+        double amount = *s * std::min(*l, 1 - *l);
+        return *l - amount * std::max(-1.0, std::min({k - 3, 9 - k, 1.0}));
+    };
+    return Rgba{channel(f(0) * 255), channel(f(8) * 255), channel(f(4) * 255), *a};
+}
+
+std::optional<Rgba> hex_colour(std::u32string_view hex) {
+    auto digit = [](char32_t c) -> int {
+        if (c >= '0' && c <= '9') return c - '0';
+        c = lower(c);
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        return -1;
+    };
+    std::vector<int> d;
+    for (char32_t c : hex) {
+        int v = digit(c);
+        if (v < 0) return std::nullopt;
+        d.push_back(v);
+    }
+    if (d.size() == 3 || d.size() == 4) {
+        Rgba c{static_cast<uint8_t>(d[0] * 17), static_cast<uint8_t>(d[1] * 17), static_cast<uint8_t>(d[2] * 17), 1};
+        if (d.size() == 4) c.a = d[3] * 17 / 255.0;
+        return c;
+    }
+    if (d.size() == 6 || d.size() == 8) {
+        Rgba c{static_cast<uint8_t>(d[0] * 16 + d[1]), static_cast<uint8_t>(d[2] * 16 + d[3]),
+               static_cast<uint8_t>(d[4] * 16 + d[5]), 1};
+        if (d.size() == 8) c.a = (d[6] * 16 + d[7]) / 255.0;
+        return c;
+    }
+    return std::nullopt;
+}
+
+// A colour, or the keyword currentcolor.
+std::optional<Specified> colour(Cursor& c) {
+    const ComponentValue* v = c.peek();
+    if (!v) return std::nullopt;
+    if (v->is(T::Ident) && lowered(v->token()->value) == U"currentcolor") {
+        c.next();
+        return Keyword{U"currentcolor"};
+    }
+    auto rgba = parse_color(*v);
+    if (!rgba) return std::nullopt;
+    c.next();
+    return ColorValue{*rgba};
+}
+
+// ---- The property table ------------------------------------------------
+
+using Parse = std::function<std::optional<Specified>(Cursor&)>;
+using Apply = std::function<void(const Specified&, ComputedStyle&, const ComputeContext&)>;
+using Copy = std::function<void(ComputedStyle&, const ComputedStyle&)>;
+
+struct Property {
+    std::u32string name;
+    bool inherited;
+    std::u32string initial;
+    Parse parse;
+    Apply apply;
+    Copy copy;
+};
+
+double to_px(const Length& l, double font_size, const ComputeContext& context) {
+    switch (l.unit) {
+    case Unit::Px: return l.value;
+    case Unit::Em: return l.value * font_size;
+    case Unit::Rem: return l.value * context.root_font_size;
+    // CSS Values' fallback for when the font's x-height and "0" aren't
+    // measured: half an em each.
+    case Unit::Ex:
+    case Unit::Ch: return l.value * font_size / 2;
+    case Unit::Vw: return l.value * context.viewport_width / 100;
+    case Unit::Vh: return l.value * context.viewport_height / 100;
+    }
+    return 0;
+}
+
+LengthPercentage to_lp(const Specified& v, const ComputedStyle& s, const ComputeContext& c) {
+    if (auto* p = std::get_if<Percentage>(&v)) return Percent{p->value};
+    return Px{to_px(std::get<Length>(v), s.font_size, c)};
+}
+
+LengthPercentageAuto to_lpa(const Specified& v, const ComputedStyle& s, const ComputeContext& c) {
+    if (std::holds_alternative<Keyword>(v)) return Auto{};
+    if (auto* p = std::get_if<Percentage>(&v)) return Percent{p->value};
+    return Px{to_px(std::get<Length>(v), s.font_size, c)};
+}
+
+Rgba to_colour(const Specified& v, const ComputedStyle& s) {
+    if (auto* c = std::get_if<ColorValue>(&v)) return c->rgba;
+    return s.color;  // currentcolor
+}
+
+std::u32string keyword_of(const Specified& v) { return std::get<Keyword>(v).name; }
+
+Parse keywords(std::initializer_list<std::u32string_view> allowed) {
+    std::vector<std::u32string_view> list(allowed);
+    return [list](Cursor& c) -> std::optional<Specified> {
+        const ComponentValue* v = c.peek();
+        if (!v || !v->is(T::Ident)) return std::nullopt;
+        std::u32string name = lowered(v->token()->value);
+        if (std::find(list.begin(), list.end(), name) == list.end()) return std::nullopt;
+        c.next();
+        return Keyword{name};
+    };
+}
+
+Parse lp_or(std::initializer_list<std::u32string_view> words, bool negative) {
+    Parse kw = keywords(words);
+    return [kw, negative](Cursor& c) -> std::optional<Specified> {
+        if (auto k = kw(c)) return k;
+        return length_percentage(c, negative);
+    };
+}
+
+Parse non_negative_number() {
+    return [](Cursor& c) -> std::optional<Specified> {
+        if (auto n = number(c)) return Number{*n};
+        return std::nullopt;
+    };
+}
+
+Alignment alignment_of(const std::u32string& k) {
+    static const std::pair<std::u32string_view, Alignment> names[] = {
+        {U"auto", Alignment::Auto}, {U"normal", Alignment::Normal}, {U"stretch", Alignment::Stretch},
+        {U"baseline", Alignment::Baseline}, {U"start", Alignment::Start}, {U"end", Alignment::End},
+        {U"self-start", Alignment::Start}, {U"self-end", Alignment::End},
+        {U"flex-start", Alignment::FlexStart}, {U"flex-end", Alignment::FlexEnd},
+        {U"center", Alignment::Center}, {U"left", Alignment::Left}, {U"right", Alignment::Right},
+        {U"space-between", Alignment::SpaceBetween}, {U"space-around", Alignment::SpaceAround},
+        {U"space-evenly", Alignment::SpaceEvenly},
+    };
+    for (auto [name, a] : names)
+        if (k == name) return a;
+    return Alignment::Normal;
+}
+
+constexpr std::u32string_view kSides[] = {U"top", U"right", U"bottom", U"left"};
+constexpr std::u32string_view kCorners[] = {U"top-left", U"top-right", U"bottom-right", U"bottom-left"};
+
+std::vector<Property> build_table() {
+    std::vector<Property> t;
+    // font-size and color come first: computing other values uses them.
+    t.push_back({U"font-size", true, U"medium",
+                 [](Cursor& c) -> std::optional<Specified> {
+                     if (auto k = keywords({U"xx-small", U"x-small", U"small", U"medium", U"large", U"x-large",
+                                            U"xx-large", U"xxx-large", U"larger", U"smaller"})(c))
+                         return k;
+                     return length_percentage(c);
+                 },
+                 [](const Specified& v, ComputedStyle& s, const ComputeContext& c) {
+                     double parent = c.parent.font_size;
+                     if (auto* k = std::get_if<Keyword>(&v)) {
+                         // CSS Fonts 4's scale around medium (16px), and
+                         // about 1.2 for larger and smaller.
+                         static const std::pair<std::u32string_view, double> scale[] = {
+                             {U"xx-small", 3.0 / 5}, {U"x-small", 3.0 / 4}, {U"small", 8.0 / 9},
+                             {U"medium", 1}, {U"large", 6.0 / 5}, {U"x-large", 3.0 / 2},
+                             {U"xx-large", 2}, {U"xxx-large", 3}};
+                         if (k->name == U"larger") s.font_size = parent * 1.2;
+                         else if (k->name == U"smaller") s.font_size = parent / 1.2;
+                         for (auto [name, factor] : scale)
+                             if (k->name == name) s.font_size = 16 * factor;
+                     } else if (auto* p = std::get_if<Percentage>(&v)) {
+                         s.font_size = parent * p->value / 100;
+                     } else {
+                         // An em here is the parent's font size.
+                         s.font_size = to_px(std::get<Length>(v), parent, c);
+                     }
+                 },
+                 [](ComputedStyle& s, const ComputedStyle& p) { s.font_size = p.font_size; }});
+    t.push_back({U"color", true, U"canvastext",
+                 [](Cursor& c) { return colour(c); },
+                 [](const Specified& v, ComputedStyle& s, const ComputeContext& c) {
+                     s.color = std::holds_alternative<Keyword>(v) ? c.parent.color : to_colour(v, s);
+                 },
+                 [](ComputedStyle& s, const ComputedStyle& p) { s.color = p.color; }});
+
+    t.push_back({U"display", false, U"inline",
+                 keywords({U"none", U"block", U"inline", U"inline-block", U"list-item", U"flex", U"inline-flex",
+                           U"flow-root", U"grid", U"inline-grid", U"table", U"inline-table", U"table-row-group",
+                           U"table-header-group", U"table-footer-group", U"table-row", U"table-cell",
+                           U"table-column-group", U"table-column", U"table-caption"}),
+                 [](const Specified& v, ComputedStyle& s, const ComputeContext&) {
+                     auto k = keyword_of(v);
+                     // Grid and tables are blocks until stages 4 and 5.
+                     if (k == U"none") s.display = Display::None;
+                     else if (k == U"inline") s.display = Display::Inline;
+                     else if (k == U"inline-block" || k == U"inline-grid" || k == U"inline-table")
+                         s.display = Display::InlineBlock;
+                     else if (k == U"list-item") s.display = Display::ListItem;
+                     else if (k == U"flex") s.display = Display::Flex;
+                     else if (k == U"inline-flex") s.display = Display::InlineFlex;
+                     else if (k == U"flow-root") s.display = Display::FlowRoot;
+                     else s.display = Display::Block;
+                 },
+                 [](ComputedStyle& s, const ComputedStyle& p) { s.display = p.display; }});
+
+    t.push_back({U"background-color", false, U"transparent", [](Cursor& c) { return colour(c); },
+                 [](const Specified& v, ComputedStyle& s, const ComputeContext&) { s.background_color = to_colour(v, s); },
+                 [](ComputedStyle& s, const ComputedStyle& p) { s.background_color = p.background_color; }});
+    t.push_back({U"opacity", false, U"1",
+                 [](Cursor& c) -> std::optional<Specified> {
+                     const ComponentValue* v = c.peek();
+                     if (v && v->is(T::Percentage)) {
+                         c.next();
+                         return Number{v->token()->number / 100};
+                     }
+                     if (auto n = number(c, true)) return Number{*n};
+                     return std::nullopt;
+                 },
+                 [](const Specified& v, ComputedStyle& s, const ComputeContext&) {
+                     s.opacity = std::clamp(std::get<Number>(v).value, 0.0, 1.0);
+                 },
+                 [](ComputedStyle& s, const ComputedStyle& p) { s.opacity = p.opacity; }});
+
+    for (int i = 0; i < 4; i++) {
+        std::u32string side(kSides[i]);
+        t.push_back({U"margin-" + side, false, U"0", lp_or({U"auto"}, true),
+                     [i](const Specified& v, ComputedStyle& s, const ComputeContext& c) { s.margin[i] = to_lpa(v, s, c); },
+                     [i](ComputedStyle& s, const ComputedStyle& p) { s.margin[i] = p.margin[i]; }});
+        t.push_back({U"padding-" + side, false, U"0", [](Cursor& c) { return length_percentage(c); },
+                     [i](const Specified& v, ComputedStyle& s, const ComputeContext& c) { s.padding[i] = to_lp(v, s, c); },
+                     [i](ComputedStyle& s, const ComputedStyle& p) { s.padding[i] = p.padding[i]; }});
+        t.push_back({U"border-" + side + U"-width", false, U"medium",
+                     [](Cursor& c) -> std::optional<Specified> {
+                         if (auto k = keywords({U"thin", U"medium", U"thick"})(c)) return k;
+                         auto v = length_percentage(c);
+                         if (v && std::holds_alternative<Percentage>(*v)) return std::nullopt;
+                         return v;
+                     },
+                     [i](const Specified& v, ComputedStyle& s, const ComputeContext& c) {
+                         if (auto* k = std::get_if<Keyword>(&v))
+                             s.border_width[i] = k->name == U"thin" ? 1 : k->name == U"medium" ? 3 : 5;
+                         else
+                             s.border_width[i] = to_px(std::get<Length>(v), s.font_size, c);
+                     },
+                     [i](ComputedStyle& s, const ComputedStyle& p) { s.border_width[i] = p.border_width[i]; }});
+        t.push_back({U"border-" + side + U"-style", false, U"none",
+                     keywords({U"none", U"hidden", U"solid", U"dashed", U"dotted", U"double", U"groove", U"ridge",
+                               U"inset", U"outset"}),
+                     [i](const Specified& v, ComputedStyle& s, const ComputeContext&) {
+                         static const std::pair<std::u32string_view, BorderStyle> styles[] = {
+                             {U"none", BorderStyle::None}, {U"hidden", BorderStyle::Hidden},
+                             {U"solid", BorderStyle::Solid}, {U"dashed", BorderStyle::Dashed},
+                             {U"dotted", BorderStyle::Dotted}, {U"double", BorderStyle::Double},
+                             {U"groove", BorderStyle::Groove}, {U"ridge", BorderStyle::Ridge},
+                             {U"inset", BorderStyle::Inset}, {U"outset", BorderStyle::Outset}};
+                         for (auto [name, style] : styles)
+                             if (keyword_of(v) == name) s.border_style[i] = style;
+                     },
+                     [i](ComputedStyle& s, const ComputedStyle& p) { s.border_style[i] = p.border_style[i]; }});
+        t.push_back({U"border-" + side + U"-color", false, U"currentcolor", [](Cursor& c) { return colour(c); },
+                     [i](const Specified& v, ComputedStyle& s, const ComputeContext&) { s.border_color[i] = to_colour(v, s); },
+                     [i](ComputedStyle& s, const ComputedStyle& p) { s.border_color[i] = p.border_color[i]; }});
+        t.push_back({U"border-" + std::u32string(kCorners[i]) + U"-radius", false, U"0",
+                     [](Cursor& c) -> std::optional<Specified> {
+                         auto v = length_percentage(c);
+                         if (v) length_percentage(c);  // an elliptical corner's second radius, not drawn
+                         return v;
+                     },
+                     [i](const Specified& v, ComputedStyle& s, const ComputeContext& c) { s.border_radius[i] = to_lp(v, s, c); },
+                     [i](ComputedStyle& s, const ComputedStyle& p) { s.border_radius[i] = p.border_radius[i]; }});
+    }
+
+    auto size = [&](std::u32string name, std::u32string initial, LengthPercentageAuto ComputedStyle::*lpa_field,
+                    MaxSize ComputedStyle::*max_field) {
+        if (lpa_field) {
+            t.push_back({name, false, initial, lp_or({U"auto"}, false),
+                         [lpa_field](const Specified& v, ComputedStyle& s, const ComputeContext& c) {
+                             s.*lpa_field = to_lpa(v, s, c);
+                         },
+                         [lpa_field](ComputedStyle& s, const ComputedStyle& p) { s.*lpa_field = p.*lpa_field; }});
+        } else {
+            t.push_back({name, false, initial, lp_or({U"none"}, false),
+                         [max_field](const Specified& v, ComputedStyle& s, const ComputeContext& c) {
+                             if (std::holds_alternative<Keyword>(v)) s.*max_field = None{};
+                             else if (auto* p = std::get_if<Percentage>(&v)) s.*max_field = Percent{p->value};
+                             else s.*max_field = Px{to_px(std::get<Length>(v), s.font_size, c)};
+                         },
+                         [max_field](ComputedStyle& s, const ComputedStyle& p) { s.*max_field = p.*max_field; }});
+        }
+    };
+    size(U"width", U"auto", &ComputedStyle::width, nullptr);
+    size(U"height", U"auto", &ComputedStyle::height, nullptr);
+    size(U"min-width", U"auto", &ComputedStyle::min_width, nullptr);
+    size(U"min-height", U"auto", &ComputedStyle::min_height, nullptr);
+    size(U"max-width", U"none", nullptr, &ComputedStyle::max_width);
+    size(U"max-height", U"none", nullptr, &ComputedStyle::max_height);
+
+    t.push_back({U"box-sizing", false, U"content-box", keywords({U"content-box", U"border-box"}),
+                 [](const Specified& v, ComputedStyle& s, const ComputeContext&) {
+                     s.box_sizing = keyword_of(v) == U"border-box" ? BoxSizing::BorderBox : BoxSizing::ContentBox;
+                 },
+                 [](ComputedStyle& s, const ComputedStyle& p) { s.box_sizing = p.box_sizing; }});
+
+    t.push_back({U"font-family", true, U"serif",
+                 [](Cursor& c) -> std::optional<Specified> {
+                     static const std::u32string_view generics[] = {
+                         U"serif", U"sans-serif", U"monospace", U"cursive", U"fantasy", U"system-ui",
+                         U"ui-serif", U"ui-sans-serif", U"ui-monospace", U"ui-rounded", U"math", U"emoji",
+                         U"fangsong"};
+                     Families families;
+                     for (;;) {
+                         const ComponentValue* v = c.peek();
+                         if (!v || !v->token()) return std::nullopt;
+                         if (v->is(T::String)) {
+                             families.list.push_back({v->token()->value, false});
+                             c.next();
+                         } else if (v->is(T::Ident)) {
+                             // Unquoted names: one or more idents, joined by spaces.
+                             std::u32string name;
+                             int words = 0;
+                             while (c.peek() && c.peek()->is(T::Ident)) {
+                                 if (words++) name += U" ";
+                                 name += c.next()->token()->value;
+                             }
+                             std::u32string low = lowered(name);
+                             bool generic = words == 1 && std::find(std::begin(generics), std::end(generics), low) !=
+                                                              std::end(generics);
+                             families.list.push_back({generic ? low : name, generic});
+                         } else {
+                             return std::nullopt;
+                         }
+                         if (!c.peek()) return families;
+                         if (!c.peek()->is(T::Comma)) return std::nullopt;
+                         c.next();
+                     }
+                 },
+                 [](const Specified& v, ComputedStyle& s, const ComputeContext&) { s.font_family = std::get<Families>(v).list; },
+                 [](ComputedStyle& s, const ComputedStyle& p) { s.font_family = p.font_family; }});
+    t.push_back({U"font-weight", true, U"normal",
+                 [](Cursor& c) -> std::optional<Specified> {
+                     if (auto k = keywords({U"normal", U"bold", U"bolder", U"lighter"})(c)) return k;
+                     const ComponentValue* v = c.peek();
+                     if (v && v->is(T::Number) && v->token()->number >= 1 && v->token()->number <= 1000) {
+                         c.next();
+                         return Number{v->token()->number};
+                     }
+                     return std::nullopt;
+                 },
+                 [](const Specified& v, ComputedStyle& s, const ComputeContext& c) {
+                     int parent = c.parent.font_weight;
+                     if (auto* n = std::get_if<Number>(&v)) {
+                         s.font_weight = static_cast<int>(n->value);
+                         return;
+                     }
+                     auto k = keyword_of(v);
+                     // CSS Fonts 4's table for bolder and lighter.
+                     if (k == U"normal") s.font_weight = 400;
+                     else if (k == U"bold") s.font_weight = 700;
+                     else if (k == U"bolder")
+                         s.font_weight = parent < 350 ? 400 : parent < 550 ? 700 : parent < 900 ? 900 : parent;
+                     else
+                         s.font_weight = parent < 100 ? parent : parent < 550 ? 100 : parent < 750 ? 400 : 700;
+                 },
+                 [](ComputedStyle& s, const ComputedStyle& p) { s.font_weight = p.font_weight; }});
+    t.push_back({U"font-style", true, U"normal",
+                 [](Cursor& c) -> std::optional<Specified> {
+                     auto k = keywords({U"normal", U"italic", U"oblique"})(c);
+                     if (k && keyword_of(*k) == U"oblique") {
+                         if (const ComponentValue* v = c.peek(); v && v->is(T::Dimension)) c.next();
+                     }
+                     return k;
+                 },
+                 [](const Specified& v, ComputedStyle& s, const ComputeContext&) { s.italic = keyword_of(v) != U"normal"; },
+                 [](ComputedStyle& s, const ComputedStyle& p) { s.italic = p.italic; }});
+    t.push_back({U"line-height", true, U"normal",
+                 [](Cursor& c) -> std::optional<Specified> {
+                     if (auto k = keywords({U"normal"})(c)) return k;
+                     if (auto n = number(c)) return Number{*n};
+                     return length_percentage(c);
+                 },
+                 [](const Specified& v, ComputedStyle& s, const ComputeContext& c) {
+                     if (std::holds_alternative<Keyword>(v)) s.line_height = LineHeightNormal{};
+                     else if (auto* n = std::get_if<Number>(&v)) s.line_height = n->value;
+                     else if (auto* p = std::get_if<Percentage>(&v)) s.line_height = Px{s.font_size * p->value / 100};
+                     else s.line_height = Px{to_px(std::get<Length>(v), s.font_size, c)};
+                 },
+                 [](ComputedStyle& s, const ComputedStyle& p) { s.line_height = p.line_height; }});
+
+    t.push_back({U"text-align", true, U"start",
+                 keywords({U"start", U"end", U"left", U"right", U"center", U"justify", U"match-parent"}),
+                 [](const Specified& v, ComputedStyle& s, const ComputeContext&) {
+                     auto k = keyword_of(v);
+                     s.text_align = k == U"end" ? TextAlign::End : k == U"left" ? TextAlign::Left
+                                  : k == U"right" ? TextAlign::Right : k == U"center" ? TextAlign::Center
+                                  : k == U"justify" ? TextAlign::Justify : TextAlign::Start;
+                 },
+                 [](ComputedStyle& s, const ComputedStyle& p) { s.text_align = p.text_align; }});
+    t.push_back({U"text-decoration-line", false, U"none",
+                 [](Cursor& c) -> std::optional<Specified> {
+                     if (auto k = keywords({U"none"})(c)) return Number{0};
+                     unsigned lines = 0;
+                     while (auto k = keywords({U"underline", U"overline", U"line-through", U"blink"})(c)) {
+                         auto name = keyword_of(*k);
+                         unsigned bit = name == U"underline" ? kUnderline : name == U"overline" ? kOverline
+                                      : name == U"line-through" ? kLineThrough : 0;
+                         if (lines & bit) return std::nullopt;
+                         lines |= bit;
+                     }
+                     if (!lines) return std::nullopt;
+                     return Number{static_cast<double>(lines)};
+                 },
+                 [](const Specified& v, ComputedStyle& s, const ComputeContext&) {
+                     s.text_decoration_line = static_cast<unsigned>(std::get<Number>(v).value);
+                 },
+                 [](ComputedStyle& s, const ComputedStyle& p) { s.text_decoration_line = p.text_decoration_line; }});
+    t.push_back({U"text-decoration-color", false, U"currentcolor", [](Cursor& c) { return colour(c); },
+                 [](const Specified& v, ComputedStyle& s, const ComputeContext&) { s.text_decoration_color = to_colour(v, s); },
+                 [](ComputedStyle& s, const ComputedStyle& p) { s.text_decoration_color = p.text_decoration_color; }});
+    t.push_back({U"white-space", true, U"normal",
+                 keywords({U"normal", U"pre", U"nowrap", U"pre-wrap", U"pre-line", U"break-spaces"}),
+                 [](const Specified& v, ComputedStyle& s, const ComputeContext&) {
+                     auto k = keyword_of(v);
+                     s.white_space = k == U"pre" ? WhiteSpace::Pre : k == U"nowrap" ? WhiteSpace::Nowrap
+                                   : k == U"pre-line" ? WhiteSpace::PreLine
+                                   : k == U"normal" ? WhiteSpace::Normal : WhiteSpace::PreWrap;
+                 },
+                 [](ComputedStyle& s, const ComputedStyle& p) { s.white_space = p.white_space; }});
+    t.push_back({U"list-style-type", true, U"disc",
+                 keywords({U"none", U"disc", U"circle", U"square", U"decimal", U"lower-alpha", U"upper-alpha",
+                           U"lower-latin", U"upper-latin", U"lower-roman", U"upper-roman"}),
+                 [](const Specified& v, ComputedStyle& s, const ComputeContext&) {
+                     auto k = keyword_of(v);
+                     using L = ListStyleType;
+                     s.list_style_type = k == U"none" ? L::None : k == U"circle" ? L::Circle
+                                       : k == U"square" ? L::Square : k == U"decimal" ? L::Decimal
+                                       : k == U"lower-alpha" || k == U"lower-latin" ? L::LowerAlpha
+                                       : k == U"upper-alpha" || k == U"upper-latin" ? L::UpperAlpha
+                                       : k == U"lower-roman" ? L::LowerRoman
+                                       : k == U"upper-roman" ? L::UpperRoman : L::Disc;
+                 },
+                 [](ComputedStyle& s, const ComputedStyle& p) { s.list_style_type = p.list_style_type; }});
+    t.push_back({U"list-style-position", true, U"outside", keywords({U"outside", U"inside"}),
+                 [](const Specified& v, ComputedStyle& s, const ComputeContext&) {
+                     s.list_style_position =
+                         keyword_of(v) == U"inside" ? ListStylePosition::Inside : ListStylePosition::Outside;
+                 },
+                 [](ComputedStyle& s, const ComputedStyle& p) { s.list_style_position = p.list_style_position; }});
+
+    t.push_back({U"flex-direction", false, U"row", keywords({U"row", U"row-reverse", U"column", U"column-reverse"}),
+                 [](const Specified& v, ComputedStyle& s, const ComputeContext&) {
+                     auto k = keyword_of(v);
+                     s.flex_direction = k == U"row-reverse" ? FlexDirection::RowReverse
+                                      : k == U"column" ? FlexDirection::Column
+                                      : k == U"column-reverse" ? FlexDirection::ColumnReverse : FlexDirection::Row;
+                 },
+                 [](ComputedStyle& s, const ComputedStyle& p) { s.flex_direction = p.flex_direction; }});
+    t.push_back({U"flex-wrap", false, U"nowrap", keywords({U"nowrap", U"wrap", U"wrap-reverse"}),
+                 [](const Specified& v, ComputedStyle& s, const ComputeContext&) {
+                     auto k = keyword_of(v);
+                     s.flex_wrap = k == U"wrap" ? FlexWrap::Wrap : k == U"wrap-reverse" ? FlexWrap::WrapReverse
+                                                                                       : FlexWrap::Nowrap;
+                 },
+                 [](ComputedStyle& s, const ComputedStyle& p) { s.flex_wrap = p.flex_wrap; }});
+    t.push_back({U"flex-grow", false, U"0", non_negative_number(),
+                 [](const Specified& v, ComputedStyle& s, const ComputeContext&) { s.flex_grow = std::get<Number>(v).value; },
+                 [](ComputedStyle& s, const ComputedStyle& p) { s.flex_grow = p.flex_grow; }});
+    t.push_back({U"flex-shrink", false, U"1", non_negative_number(),
+                 [](const Specified& v, ComputedStyle& s, const ComputeContext&) { s.flex_shrink = std::get<Number>(v).value; },
+                 [](ComputedStyle& s, const ComputedStyle& p) { s.flex_shrink = p.flex_shrink; }});
+    t.push_back({U"flex-basis", false, U"auto", lp_or({U"auto", U"content"}, false),
+                 [](const Specified& v, ComputedStyle& s, const ComputeContext& c) {
+                     if (auto* k = std::get_if<Keyword>(&v))
+                         s.flex_basis = k->name == U"content" ? FlexBasis{FlexBasisContent{}} : FlexBasis{Auto{}};
+                     else if (auto* p = std::get_if<Percentage>(&v))
+                         s.flex_basis = Percent{p->value};
+                     else
+                         s.flex_basis = Px{to_px(std::get<Length>(v), s.font_size, c)};
+                 },
+                 [](ComputedStyle& s, const ComputedStyle& p) { s.flex_basis = p.flex_basis; }});
+    t.push_back({U"order", false, U"0",
+                 [](Cursor& c) -> std::optional<Specified> {
+                     const ComponentValue* v = c.peek();
+                     if (!v || !v->is(T::Number) || !v->token()->integer) return std::nullopt;
+                     c.next();
+                     return Number{v->token()->number};
+                 },
+                 [](const Specified& v, ComputedStyle& s, const ComputeContext&) {
+                     s.order = static_cast<int>(std::get<Number>(v).value);
+                 },
+                 [](ComputedStyle& s, const ComputedStyle& p) { s.order = p.order; }});
+
+    auto align = [&](std::u32string name, std::u32string initial, Alignment ComputedStyle::*field,
+                     std::initializer_list<std::u32string_view> allowed) {
+        Parse kw = keywords(allowed);
+        t.push_back({name, false, initial,
+                     [kw](Cursor& c) -> std::optional<Specified> {
+                         // "first baseline" is baseline; "safe" and "unsafe" are accepted and ignored.
+                         keywords({U"first", U"safe", U"unsafe"})(c);
+                         return kw(c);
+                     },
+                     [field](const Specified& v, ComputedStyle& s, const ComputeContext&) {
+                         s.*field = alignment_of(keyword_of(v));
+                     },
+                     [field](ComputedStyle& s, const ComputedStyle& p) { s.*field = p.*field; }});
+    };
+    align(U"justify-content", U"normal", &ComputedStyle::justify_content,
+          {U"normal", U"flex-start", U"flex-end", U"center", U"space-between", U"space-around", U"space-evenly",
+           U"start", U"end", U"left", U"right", U"stretch"});
+    align(U"align-items", U"normal", &ComputedStyle::align_items,
+          {U"normal", U"stretch", U"baseline", U"center", U"flex-start", U"flex-end", U"start", U"end",
+           U"self-start", U"self-end"});
+    align(U"align-self", U"auto", &ComputedStyle::align_self,
+          {U"auto", U"normal", U"stretch", U"baseline", U"center", U"flex-start", U"flex-end", U"start", U"end",
+           U"self-start", U"self-end"});
+    align(U"align-content", U"normal", &ComputedStyle::align_content,
+          {U"normal", U"stretch", U"baseline", U"center", U"flex-start", U"flex-end", U"start", U"end",
+           U"space-between", U"space-around", U"space-evenly"});
+
+    auto gap = [&](std::u32string name, std::optional<LengthPercentage> ComputedStyle::*field) {
+        t.push_back({name, false, U"normal", lp_or({U"normal"}, false),
+                     [field](const Specified& v, ComputedStyle& s, const ComputeContext& c) {
+                         if (std::holds_alternative<Keyword>(v))
+                             s.*field = std::nullopt;
+                         else
+                             s.*field = to_lp(v, s, c);
+                     },
+                     [field](ComputedStyle& s, const ComputedStyle& p) { s.*field = p.*field; }});
+    };
+    gap(U"row-gap", &ComputedStyle::row_gap);
+    gap(U"column-gap", &ComputedStyle::column_gap);
+    return t;
+}
+
+const std::vector<Property>& table() {
+    static const std::vector<Property> t = build_table();
+    return t;
+}
+
+const std::unordered_map<std::u32string, PropertyId>& ids() {
+    static const auto map = [] {
+        std::unordered_map<std::u32string, PropertyId> m;
+        for (size_t i = 0; i < table().size(); i++) m[table()[i].name] = static_cast<PropertyId>(i);
+        return m;
+    }();
+    return map;
+}
+
+PropertyId id(std::u32string_view name) { return ids().at(std::u32string(name)); }
+
+// ---- Shorthands ----------------------------------------------------------
+
+using Longhands = std::vector<std::pair<PropertyId, Specified>>;
+using ExpandFn = std::function<std::optional<Longhands>(Cursor&)>;
+
+struct Shorthand {
+    std::vector<PropertyId> longhands;
+    ExpandFn expand;
+};
+
+// One to four values for top, right, bottom and left, as margin and
+// padding take them.
+ExpandFn four_sides(std::vector<std::u32string> names, Parse parse) {
+    return [names, parse](Cursor& c) -> std::optional<Longhands> {
+        std::vector<Specified> values;
+        while (values.size() < 4) {
+            auto v = parse(c);
+            if (!v) break;
+            values.push_back(*v);
+        }
+        if (values.empty()) return std::nullopt;
+        if (values.size() == 1) values = {values[0], values[0], values[0], values[0]};
+        else if (values.size() == 2) values = {values[0], values[1], values[0], values[1]};
+        else if (values.size() == 3) values = {values[0], values[1], values[2], values[1]};
+        Longhands out;
+        for (int i = 0; i < 4; i++) out.push_back({id(names[i]), values[i]});
+        return out;
+    };
+}
+
+std::vector<std::u32string> side_names(std::u32string_view prefix, std::u32string_view suffix) {
+    std::vector<std::u32string> out;
+    for (auto side : kSides) out.push_back(std::u32string(prefix) + std::u32string(side) + std::u32string(suffix));
+    return out;
+}
+
+const Property& prop(std::u32string_view name) { return table()[id(name)]; }
+
+// width || style || color, each optional but one required; those left
+// out are set to their initial values, as shorthands do.
+std::optional<std::array<Specified, 3>> border_side(Cursor& c) {
+    std::optional<Specified> width, style, colour_value;
+    for (;;) {
+        if (!width) {
+            if ((width = prop(U"border-top-width").parse(c))) continue;
+        }
+        if (!style) {
+            if ((style = prop(U"border-top-style").parse(c))) continue;
+        }
+        if (!colour_value) {
+            if ((colour_value = colour(c))) continue;
+        }
+        break;
+    }
+    if (!width && !style && !colour_value) return std::nullopt;
+    return std::array<Specified, 3>{width ? *width : Keyword{U"medium"}, style ? *style : Keyword{U"none"},
+                                    colour_value ? *colour_value : Keyword{U"currentcolor"}};
+}
+
+const std::unordered_map<std::u32string, Shorthand>& shorthands() {
+    static const auto map = [] {
+        std::unordered_map<std::u32string, Shorthand> m;
+        auto ids_of = [](const std::vector<std::u32string>& names) {
+            std::vector<PropertyId> out;
+            for (const auto& n : names) out.push_back(id(n));
+            return out;
+        };
+        auto add_four = [&](std::u32string name, std::vector<std::u32string> names) {
+            m[name] = {ids_of(names), four_sides(names, prop(names[0]).parse)};
+        };
+        add_four(U"margin", side_names(U"margin-", U""));
+        add_four(U"padding", side_names(U"padding-", U""));
+        add_four(U"border-width", side_names(U"border-", U"-width"));
+        add_four(U"border-style", side_names(U"border-", U"-style"));
+        add_four(U"border-color", side_names(U"border-", U"-color"));
+        std::vector<std::u32string> corners;
+        for (auto corner : kCorners) corners.push_back(U"border-" + std::u32string(corner) + U"-radius");
+        m[U"border-radius"] = {ids_of(corners), [corners](Cursor& c) -> std::optional<Longhands> {
+                                   auto out = four_sides(corners, [](Cursor& c) { return length_percentage(c); })(c);
+                                   // The vertical radii after a slash aren't drawn.
+                                   if (out && c.peek() && c.peek()->token() && c.peek()->token()->is_delim('/')) {
+                                       c.next();
+                                       while (length_percentage(c)) {
+                                       }
+                                   }
+                                   return out;
+                               }};
+
+        for (int i = 0; i < 4; i++) {
+            std::u32string side(kSides[i]);
+            std::vector<std::u32string> names = {U"border-" + side + U"-width", U"border-" + side + U"-style",
+                                                 U"border-" + side + U"-color"};
+            m[U"border-" + side] = {ids_of(names), [names](Cursor& c) -> std::optional<Longhands> {
+                                         auto parts = border_side(c);
+                                         if (!parts) return std::nullopt;
+                                         return Longhands{{id(names[0]), (*parts)[0]}, {id(names[1]), (*parts)[1]},
+                                                          {id(names[2]), (*parts)[2]}};
+                                     }};
+        }
+        std::vector<std::u32string> all_border;
+        for (auto side : kSides)
+            for (auto part : {U"-width", U"-style", U"-color"})
+                all_border.push_back(U"border-" + std::u32string(side) + part);
+        m[U"border"] = {ids_of(all_border), [](Cursor& c) -> std::optional<Longhands> {
+                            auto parts = border_side(c);
+                            if (!parts) return std::nullopt;
+                            Longhands out;
+                            for (auto side : kSides) {
+                                std::u32string s(side);
+                                out.push_back({id(U"border-" + s + U"-width"), (*parts)[0]});
+                                out.push_back({id(U"border-" + s + U"-style"), (*parts)[1]});
+                                out.push_back({id(U"border-" + s + U"-color"), (*parts)[2]});
+                            }
+                            return out;
+                        }};
+
+        // Only the colour is used; images, positions and the rest are
+        // accepted and dropped until backgrounds have them.
+        m[U"background"] = {ids_of({U"background-color"}), [](Cursor& c) -> std::optional<Longhands> {
+                                std::optional<Specified> colour_value;
+                                while (c.peek()) {
+                                    if (!colour_value) {
+                                        if ((colour_value = colour(c))) continue;
+                                    }
+                                    const ComponentValue* v = c.next();
+                                    if (v->block() && v->block()->open == T::LeftCurly) return std::nullopt;
+                                }
+                                return Longhands{
+                                    {id(U"background-color"), colour_value ? *colour_value : Keyword{U"transparent"}}};
+                            }};
+
+        m[U"font"] = {ids_of({U"font-style", U"font-weight", U"font-size", U"line-height", U"font-family"}),
+                      [](Cursor& c) -> std::optional<Longhands> {
+                          std::optional<Specified> style, weight;
+                          for (int i = 0; i < 4; i++) {
+                              if (keywords({U"normal"})(c)) continue;
+                              if (!style && (style = prop(U"font-style").parse(c))) continue;
+                              if (!weight) {
+                                  size_t at = c.save();
+                                  const ComponentValue* v = c.peek();
+                                  // A number is a weight; a size would be a dimension.
+                                  if (v && (v->is(T::Ident) || v->is(T::Number)) &&
+                                      (weight = prop(U"font-weight").parse(c)))
+                                      continue;
+                                  c.restore(at);
+                              }
+                              if (keywords({U"small-caps", U"condensed", U"expanded", U"semi-condensed",
+                                            U"semi-expanded"})(c))
+                                  continue;
+                              break;
+                          }
+                          auto size = prop(U"font-size").parse(c);
+                          if (!size) return std::nullopt;
+                          std::optional<Specified> line_height;
+                          if (c.peek() && c.peek()->token() && c.peek()->token()->is_delim('/')) {
+                              c.next();
+                              line_height = prop(U"line-height").parse(c);
+                              if (!line_height) return std::nullopt;
+                          }
+                          auto family = prop(U"font-family").parse(c);
+                          if (!family) return std::nullopt;
+                          return Longhands{{id(U"font-style"), style ? *style : Keyword{U"normal"}},
+                                           {id(U"font-weight"), weight ? *weight : Keyword{U"normal"}},
+                                           {id(U"font-size"), *size},
+                                           {id(U"line-height"), line_height ? *line_height : Keyword{U"normal"}},
+                                           {id(U"font-family"), *family}};
+                      }};
+
+        m[U"list-style"] = {ids_of({U"list-style-type", U"list-style-position"}),
+                            [](Cursor& c) -> std::optional<Longhands> {
+                                std::optional<Specified> type, position;
+                                bool none = false;
+                                while (c.peek()) {
+                                    if (keywords({U"none"})(c)) {
+                                        none = true;
+                                        continue;
+                                    }
+                                    if (!type && (type = prop(U"list-style-type").parse(c))) continue;
+                                    if (!position && (position = prop(U"list-style-position").parse(c))) continue;
+                                    return std::nullopt;
+                                }
+                                if (!type && none) type = Keyword{U"none"};
+                                return Longhands{{id(U"list-style-type"), type ? *type : Keyword{U"disc"}},
+                                                 {id(U"list-style-position"),
+                                                  position ? *position : Keyword{U"outside"}}};
+                            }};
+
+        m[U"text-decoration"] = {ids_of({U"text-decoration-line", U"text-decoration-color"}),
+                                 [](Cursor& c) -> std::optional<Longhands> {
+                                     std::optional<Specified> line, colour_value;
+                                     bool any = false;
+                                     while (c.peek()) {
+                                         if (!line && (line = prop(U"text-decoration-line").parse(c))) {
+                                             any = true;
+                                             continue;
+                                         }
+                                         if (!colour_value && (colour_value = colour(c))) {
+                                             any = true;
+                                             continue;
+                                         }
+                                         // Styles and thicknesses are accepted; lines are drawn solid.
+                                         if (keywords({U"solid", U"double", U"dotted", U"dashed", U"wavy",
+                                                       U"from-font", U"auto"})(c) ||
+                                             length_percentage(c)) {
+                                             any = true;
+                                             continue;
+                                         }
+                                         return std::nullopt;
+                                     }
+                                     if (!any) return std::nullopt;
+                                     return Longhands{{id(U"text-decoration-line"), line ? *line : Number{0}},
+                                                      {id(U"text-decoration-color"),
+                                                       colour_value ? *colour_value : Keyword{U"currentcolor"}}};
+                                 }};
+
+        m[U"flex"] = {ids_of({U"flex-grow", U"flex-shrink", U"flex-basis"}),
+                      [](Cursor& c) -> std::optional<Longhands> {
+                          if (keywords({U"none"})(c))
+                              return Longhands{{id(U"flex-grow"), Number{0}},
+                                               {id(U"flex-shrink"), Number{0}},
+                                               {id(U"flex-basis"), Keyword{U"auto"}}};
+                          std::optional<double> grow, shrink;
+                          std::optional<Specified> basis;
+                          while (c.peek()) {
+                              if (!grow) {
+                                  if ((grow = number(c))) {
+                                      shrink = number(c);
+                                      continue;
+                                  }
+                              }
+                              if (!basis && (basis = prop(U"flex-basis").parse(c))) continue;
+                              return std::nullopt;
+                          }
+                          if (!grow && !basis) return std::nullopt;
+                          // Flexbox's rule: a basis left out is 0.
+                          return Longhands{{id(U"flex-grow"), Number{grow.value_or(1)}},
+                                           {id(U"flex-shrink"), Number{shrink.value_or(1)}},
+                                           {id(U"flex-basis"), basis ? *basis : Length{0, Unit::Px}}};
+                      }};
+        m[U"flex-flow"] = {ids_of({U"flex-direction", U"flex-wrap"}), [](Cursor& c) -> std::optional<Longhands> {
+                               std::optional<Specified> direction, wrap;
+                               while (c.peek()) {
+                                   if (!direction && (direction = prop(U"flex-direction").parse(c))) continue;
+                                   if (!wrap && (wrap = prop(U"flex-wrap").parse(c))) continue;
+                                   return std::nullopt;
+                               }
+                               if (!direction && !wrap) return std::nullopt;
+                               return Longhands{{id(U"flex-direction"), direction ? *direction : Keyword{U"row"}},
+                                                {id(U"flex-wrap"), wrap ? *wrap : Keyword{U"nowrap"}}};
+                           }};
+        m[U"gap"] = {ids_of({U"row-gap", U"column-gap"}), [](Cursor& c) -> std::optional<Longhands> {
+                         auto row = prop(U"row-gap").parse(c);
+                         if (!row) return std::nullopt;
+                         auto column = prop(U"column-gap").parse(c);
+                         return Longhands{{id(U"row-gap"), *row}, {id(U"column-gap"), column ? *column : *row}};
+                     }};
+        return m;
+    }();
+    return map;
+}
+
+}  // namespace
+
+std::optional<Rgba> parse_color(const ComponentValue& v) {
+    if (const Token* t = v.token()) {
+        if (t->is(T::Hash)) return hex_colour(t->value);
+        if (!t->is(T::Ident)) return std::nullopt;
+        std::u32string name = lowered(t->value);
+        if (name == U"transparent") return Rgba{0, 0, 0, 0};
+        for (const auto& c : kNamedColours)
+            if (c.name == name) return from_rgb(c.rgb);
+        for (const auto& c : kSystemColours)
+            if (c.name == name) return from_rgb(c.rgb);
+        return std::nullopt;
+    }
+    if (const Function* f = v.function()) {
+        std::u32string name = lowered(f->name);
+        if (name == U"rgb" || name == U"rgba") return rgb_function(f->value);
+        if (name == U"hsl" || name == U"hsla") return hsl_function(f->value);
+    }
+    return std::nullopt;
+}
+
+std::optional<Rgba> parse_color(std::u32string_view text) {
+    auto values = parse_component_values(text);
+    Cursor c(values);
+    const ComponentValue* v = c.next();
+    if (!v || !c.at_end()) return std::nullopt;
+    return parse_color(*v);
+}
+
+std::vector<PropertyId> longhands_of(std::u32string_view name) {
+    std::u32string n = lowered(name);
+    if (auto it = ids().find(n); it != ids().end()) return {it->second};
+    if (auto it = shorthands().find(n); it != shorthands().end()) return it->second.longhands;
+    return {};
+}
+
+std::optional<Longhands> parse_property(std::u32string_view name, const V& value) {
+    std::u32string n = lowered(name);
+    Cursor c(value);
+    if (auto it = ids().find(n); it != ids().end()) {
+        auto v = table()[it->second].parse(c);
+        if (!v || !c.at_end()) return std::nullopt;
+        return Longhands{{it->second, *v}};
+    }
+    if (auto it = shorthands().find(n); it != shorthands().end()) {
+        auto v = it->second.expand(c);
+        if (!v || !c.at_end()) return std::nullopt;
+        return v;
+    }
+    return std::nullopt;
+}
+
+int property_count() { return static_cast<int>(table().size()); }
+
+bool is_inherited(PropertyId id) { return table()[id].inherited; }
+
+void apply(PropertyId id, const Specified& value, ComputedStyle& style, const ComputeContext& context) {
+    table()[id].apply(value, style, context);
+}
+
+void apply_initial(PropertyId id, ComputedStyle& style, const ComputeContext& context) {
+    static const std::vector<Specified> initials = [] {
+        std::vector<Specified> out;
+        for (const auto& p : table()) {
+            auto values = parse_component_values(p.initial);
+            Cursor c(values);
+            out.push_back(*p.parse(c));
+        }
+        return out;
+    }();
+    table()[id].apply(initials[id], style, context);
+}
+
+void apply_inherited(PropertyId id, ComputedStyle& style, const ComputedStyle& parent) {
+    table()[id].copy(style, parent);
+}
+
+}  // namespace css

@@ -1,0 +1,519 @@
+// Selectors Level 4: the part DESIGN.md lists, parsed from a rule's
+// prelude and matched right to left.
+
+#include "css/selectors.h"
+
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+
+namespace css {
+
+namespace {
+
+using T = Token::Type;
+using V = std::vector<ComponentValue>;
+
+char32_t lower(char32_t c) { return c >= 'A' && c <= 'Z' ? c + 0x20 : c; }
+std::u32string lowered(std::u32string s) {
+    for (char32_t& c : s) c = lower(c);
+    return s;
+}
+bool iequals(std::u32string_view a, std::u32string_view b) {
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); i++)
+        if (lower(a[i]) != lower(b[i])) return false;
+    return true;
+}
+bool is_space(char32_t c) { return c == ' ' || c == '\t' || c == '\n' || c == '\f' || c == '\r'; }
+
+// Splits values at top-level commas.
+std::vector<V> split_commas(const V& values) {
+    std::vector<V> parts(1);
+    for (const auto& v : values) {
+        if (v.is(T::Comma))
+            parts.emplace_back();
+        else
+            parts.back().push_back(v);
+    }
+    return parts;
+}
+
+// An+B, from the tokens' text with whitespace removed: "odd", "even",
+// "3", "-n+2", "2n", "2n+1".
+std::optional<Nth> parse_nth(const V& values) {
+    std::string text;
+    for (const auto& v : values) {
+        const Token* t = v.token();
+        if (!t) return std::nullopt;
+        auto number = [&] {
+            char buffer[32];
+            std::snprintf(buffer, sizeof buffer, "%s%d", t->number >= 0 ? "+" : "", static_cast<int>(t->number));
+            return std::string(buffer);
+        };
+        switch (t->type) {
+        case T::Whitespace: break;
+        case T::Ident:
+        case T::Delim:
+            for (char32_t c : t->value) text += static_cast<char>(lower(c));
+            break;
+        case T::Number:
+            if (!t->integer) return std::nullopt;
+            text += number();
+            break;
+        case T::Dimension:
+            if (!t->integer) return std::nullopt;
+            text += number();
+            for (char32_t c : t->value) text += static_cast<char>(lower(c));
+            break;
+        default:
+            return std::nullopt;
+        }
+    }
+    if (text == "odd") return Nth{2, 1};
+    if (text == "even") return Nth{2, 0};
+    size_t n = text.find('n');
+    auto parse_int = [](const std::string& s, int& out) {
+        if (s.empty()) return false;
+        char* end;
+        long v = std::strtol(s.c_str(), &end, 10);
+        if (*end) return false;
+        out = static_cast<int>(v);
+        return true;
+    };
+    Nth nth;
+    if (n == std::string::npos) return parse_int(text, nth.b) ? std::optional<Nth>(nth) : std::nullopt;
+    std::string a = text.substr(0, n), b = text.substr(n + 1);
+    if (a.empty() || a == "+")
+        nth.a = 1;
+    else if (a == "-")
+        nth.a = -1;
+    else if (!parse_int(a, nth.a))
+        return std::nullopt;
+    if (!b.empty() && !parse_int(b, nth.b)) return std::nullopt;
+    if (!b.empty() && b[0] != '+' && b[0] != '-') return std::nullopt;
+    return nth;
+}
+
+class SelectorParser {
+public:
+    // A complex selector from one comma-separated part.
+    static std::optional<ComplexSelector> complex(const V& values) {
+        SelectorParser p(values);
+        std::vector<CompoundSelector> left_to_right;
+        std::vector<ComplexSelector::Combinator> combinators;
+        p.skip_whitespace();
+        for (;;) {
+            auto compound = p.compound();
+            if (!compound) return std::nullopt;
+            left_to_right.push_back(std::move(*compound));
+            bool whitespace = p.skip_whitespace();
+            if (p.done()) break;
+            auto combinator = ComplexSelector::Combinator::Descendant;
+            if (const Token* t = p.peek_token(); t && t->type == T::Delim) {
+                if (t->is_delim('>'))
+                    combinator = ComplexSelector::Combinator::Child;
+                else if (t->is_delim('+'))
+                    combinator = ComplexSelector::Combinator::NextSibling;
+                else if (t->is_delim('~'))
+                    combinator = ComplexSelector::Combinator::SubsequentSibling;
+                else if (!whitespace)
+                    return std::nullopt;
+                if (combinator != ComplexSelector::Combinator::Descendant) {
+                    p.i_++;
+                    p.skip_whitespace();
+                }
+            } else if (!whitespace) {
+                return std::nullopt;
+            }
+            combinators.push_back(combinator);
+        }
+        ComplexSelector selector;
+        selector.compounds.assign(left_to_right.rbegin(), left_to_right.rend());
+        selector.combinators.assign(combinators.rbegin(), combinators.rend());
+        return selector;
+    }
+
+    static std::optional<SelectorList> list(const V& values, bool forgiving) {
+        SelectorList result;
+        for (const V& part : split_commas(values)) {
+            auto selector = complex(part);
+            if (selector)
+                result.push_back(std::move(*selector));
+            else if (!forgiving)
+                return std::nullopt;
+        }
+        return result;
+    }
+
+private:
+    explicit SelectorParser(const V& values) : v_(values) {}
+
+    bool done() const { return i_ >= v_.size(); }
+    const Token* peek_token() const { return done() ? nullptr : v_[i_].token(); }
+    bool skip_whitespace() {
+        bool any = false;
+        while (!done() && v_[i_].is_whitespace()) {
+            i_++;
+            any = true;
+        }
+        return any;
+    }
+
+    std::optional<CompoundSelector> compound() {
+        CompoundSelector compound;
+        if (const Token* t = peek_token()) {
+            if (t->is(T::Ident)) {
+                compound.push_back(TypeSelector{lowered(t->value)});
+                i_++;
+            } else if (t->is_delim('*')) {
+                compound.push_back(TypeSelector{U"*"});
+                i_++;
+            }
+        }
+        if (const Token* t = peek_token(); t && t->is_delim('|')) return std::nullopt;  // namespaces
+        while (!done()) {
+            const ComponentValue& v = v_[i_];
+            if (const Token* t = v.token()) {
+                if (t->is(T::Hash)) {
+                    if (!t->id) return std::nullopt;
+                    compound.push_back(IdSelector{t->value});
+                    i_++;
+                } else if (t->is_delim('.')) {
+                    i_++;
+                    const Token* name = peek_token();
+                    if (!name || !name->is(T::Ident)) return std::nullopt;
+                    compound.push_back(ClassSelector{name->value});
+                    i_++;
+                } else if (t->is(T::Colon)) {
+                    i_++;
+                    auto pseudo = pseudo_class();
+                    if (!pseudo) return std::nullopt;
+                    compound.push_back(std::move(*pseudo));
+                } else {
+                    break;
+                }
+            } else if (const SimpleBlock* block = v.block(); block && block->open == T::LeftSquare) {
+                auto attribute = attribute_selector(block->value);
+                if (!attribute) return std::nullopt;
+                compound.push_back(std::move(*attribute));
+                i_++;
+            } else {
+                return std::nullopt;
+            }
+        }
+        if (compound.empty()) return std::nullopt;
+        return compound;
+    }
+
+    std::optional<PseudoClass> pseudo_class() {
+        if (done()) return std::nullopt;
+        using K = PseudoClass::Kind;
+        const ComponentValue& v = v_[i_++];
+        if (const Token* t = v.token()) {
+            if (!t->is(T::Ident)) return std::nullopt;  // :: pseudo-elements among them
+            static const std::pair<std::u32string_view, K> names[] = {
+                {U"root", K::Root}, {U"empty", K::Empty}, {U"first-child", K::FirstChild},
+                {U"last-child", K::LastChild}, {U"only-child", K::OnlyChild},
+                {U"first-of-type", K::FirstOfType}, {U"last-of-type", K::LastOfType},
+                {U"only-of-type", K::OnlyOfType}, {U"link", K::Link}, {U"any-link", K::AnyLink},
+                {U"checked", K::Checked}, {U"disabled", K::Disabled}, {U"enabled", K::Enabled},
+            };
+            for (auto [name, kind] : names)
+                if (iequals(t->value, name)) return PseudoClass{kind, {}, nullptr};
+            return std::nullopt;
+        }
+        const Function* f = v.function();
+        if (!f) return std::nullopt;
+        if (iequals(f->name, U"not") || iequals(f->name, U"is") || iequals(f->name, U"where")) {
+            bool is_not = iequals(f->name, U"not");
+            auto list = SelectorParser::list(f->value, !is_not);
+            if (!list) return std::nullopt;
+            K kind = is_not ? K::Not : iequals(f->name, U"is") ? K::Is : K::Where;
+            return PseudoClass{kind, {}, std::make_shared<SelectorList>(std::move(*list))};
+        }
+        static const std::pair<std::u32string_view, K> nth_names[] = {
+            {U"nth-child", K::NthChild}, {U"nth-last-child", K::NthLastChild},
+            {U"nth-of-type", K::NthOfType}, {U"nth-last-of-type", K::NthLastOfType},
+        };
+        for (auto [name, kind] : nth_names) {
+            if (iequals(f->name, name)) {
+                auto nth = parse_nth(f->value);
+                if (!nth) return std::nullopt;
+                return PseudoClass{kind, *nth, nullptr};
+            }
+        }
+        return std::nullopt;
+    }
+
+    static std::optional<AttributeSelector> attribute_selector(const V& values) {
+        SelectorParser p(values);
+        p.skip_whitespace();
+        const Token* name = p.peek_token();
+        if (!name || !name->is(T::Ident)) return std::nullopt;
+        AttributeSelector selector;
+        selector.name = lowered(name->value);
+        p.i_++;
+        p.skip_whitespace();
+        if (p.done()) return selector;
+
+        using M = AttributeSelector::Match;
+        const Token* op = p.peek_token();
+        if (!op || op->type != T::Delim) return std::nullopt;
+        char32_t c = op->value[0];
+        p.i_++;
+        if (c == '=') {
+            selector.match = M::Equals;
+        } else {
+            const Token* eq = p.peek_token();
+            if (!eq || !eq->is_delim('=')) return std::nullopt;
+            p.i_++;
+            switch (c) {
+            case '~': selector.match = M::Includes; break;
+            case '|': selector.match = M::DashMatch; break;
+            case '^': selector.match = M::Prefix; break;
+            case '$': selector.match = M::Suffix; break;
+            case '*': selector.match = M::Substring; break;
+            default: return std::nullopt;
+            }
+        }
+        p.skip_whitespace();
+        const Token* value = p.peek_token();
+        if (!value || !(value->is(T::Ident) || value->is(T::String))) return std::nullopt;
+        selector.value = value->value;
+        p.i_++;
+        p.skip_whitespace();
+        if (const Token* flag = p.peek_token()) {
+            if (flag->is_ident(U"i"))
+                selector.ignore_case = true;
+            else if (!flag->is_ident(U"s"))
+                return std::nullopt;
+            p.i_++;
+            p.skip_whitespace();
+        }
+        if (!p.done()) return std::nullopt;
+        return selector;
+    }
+
+    const V& v_;
+    size_t i_ = 0;
+};
+
+const dom::Element* parent_element(const dom::Element& e) {
+    return e.parent() ? e.parent()->as_element() : nullptr;
+}
+
+// The element siblings before and after an element, of any type or of
+// its type.
+struct Position {
+    int before = 0, after = 0;
+};
+Position position(const dom::Element& e, bool same_type) {
+    Position p;
+    if (!e.parent()) return p;
+    bool seen = false;
+    for (const dom::Node* sibling : e.parent()->children()) {
+        const dom::Element* s = sibling->as_element();
+        if (!s) continue;
+        if (s == &e) {
+            seen = true;
+            continue;
+        }
+        if (same_type && (s->local_name() != e.local_name() || s->ns() != e.ns())) continue;
+        (seen ? p.after : p.before)++;
+    }
+    return p;
+}
+
+bool nth_matches(Nth nth, int index) {
+    if (nth.a == 0) return index == nth.b;
+    int n = index - nth.b;
+    return n % nth.a == 0 && n / nth.a >= 0;
+}
+
+bool is_form_control(const dom::Element& e) {
+    if (e.ns() != dom::Namespace::Html) return false;
+    return e.local_name() == U"button" || e.local_name() == U"input" || e.local_name() == U"select" ||
+           e.local_name() == U"textarea" || e.local_name() == U"optgroup" || e.local_name() == U"option" ||
+           e.local_name() == U"fieldset";
+}
+
+bool is_disabled(const dom::Element& e) {
+    if (!is_form_control(e)) return false;
+    if (e.has_attribute(U"disabled")) return true;
+    for (const dom::Element* a = parent_element(e); a; a = parent_element(*a))
+        if (a->is_html(U"fieldset") && a->has_attribute(U"disabled")) return true;
+    return false;
+}
+
+bool quirks(const dom::Element& e) { return e.document().mode() == dom::Document::Mode::Quirks; }
+
+bool matches_attribute(const AttributeSelector& s, const dom::Element& e) {
+    auto value = e.attribute(s.name);
+    if (!value) return false;
+    using M = AttributeSelector::Match;
+    std::u32string have = s.ignore_case ? lowered(*value) : *value;
+    std::u32string want = s.ignore_case ? lowered(s.value) : s.value;
+    switch (s.match) {
+    case M::Exists: return true;
+    case M::Equals: return have == want;
+    case M::Includes: {
+        if (want.empty()) return false;
+        size_t start = 0;
+        while (start <= have.size()) {
+            size_t end = start;
+            while (end < have.size() && !is_space(have[end])) end++;
+            if (have.substr(start, end - start) == want) return true;
+            start = end + 1;
+        }
+        return false;
+    }
+    case M::DashMatch: return have == want || have.starts_with(want + U"-");
+    case M::Prefix: return !want.empty() && have.starts_with(want);
+    case M::Suffix: return !want.empty() && have.ends_with(want);
+    case M::Substring: return !want.empty() && have.find(want) != std::u32string::npos;
+    }
+    return false;
+}
+
+bool matches_any(const SelectorList& list, const dom::Element& e) {
+    return std::any_of(list.begin(), list.end(), [&](const ComplexSelector& s) { return matches(s, e); });
+}
+
+bool matches_simple(const SimpleSelector& simple, const dom::Element& e) {
+    if (auto* type = std::get_if<TypeSelector>(&simple))
+        return type->name == U"*" || lowered(e.local_name()) == type->name;
+    if (auto* id = std::get_if<IdSelector>(&simple)) {
+        auto value = e.attribute(U"id");
+        return value && (quirks(e) ? iequals(*value, id->name) : *value == id->name);
+    }
+    if (auto* cls = std::get_if<ClassSelector>(&simple)) {
+        auto value = e.attribute(U"class");
+        if (!value) return false;
+        size_t start = 0;
+        while (start < value->size()) {
+            size_t end = start;
+            while (end < value->size() && !is_space((*value)[end])) end++;
+            std::u32string_view name(value->data() + start, end - start);
+            if (quirks(e) ? iequals(name, cls->name) : name == cls->name) return true;
+            start = end + 1;
+        }
+        return false;
+    }
+    if (auto* attribute = std::get_if<AttributeSelector>(&simple)) return matches_attribute(*attribute, e);
+
+    const auto& p = std::get<PseudoClass>(simple);
+    using K = PseudoClass::Kind;
+    switch (p.kind) {
+    case K::Root: return e.parent() && e.parent()->type() == dom::Node::Type::Document;
+    case K::Empty:
+        for (const dom::Node* child : e.children()) {
+            if (child->as_element()) return false;
+            if (child->type() == dom::Node::Type::Text && !static_cast<const dom::Text*>(child)->data.empty())
+                return false;
+        }
+        return true;
+    case K::FirstChild: return position(e, false).before == 0;
+    case K::LastChild: return position(e, false).after == 0;
+    case K::OnlyChild: return position(e, false).before == 0 && position(e, false).after == 0;
+    case K::NthChild: return nth_matches(p.nth, position(e, false).before + 1);
+    case K::NthLastChild: return nth_matches(p.nth, position(e, false).after + 1);
+    case K::FirstOfType: return position(e, true).before == 0;
+    case K::LastOfType: return position(e, true).after == 0;
+    case K::OnlyOfType: return position(e, true).before == 0 && position(e, true).after == 0;
+    case K::NthOfType: return nth_matches(p.nth, position(e, true).before + 1);
+    case K::NthLastOfType: return nth_matches(p.nth, position(e, true).after + 1);
+    case K::Link:
+    case K::AnyLink:
+        return (e.is_html(U"a") || e.is_html(U"area")) && e.has_attribute(U"href");
+    case K::Checked: {
+        if (e.is_html(U"option")) return e.has_attribute(U"selected");
+        auto type = e.attribute(U"type");
+        return e.is_html(U"input") && type && (iequals(*type, U"checkbox") || iequals(*type, U"radio")) &&
+               e.has_attribute(U"checked");
+    }
+    case K::Disabled: return is_disabled(e);
+    case K::Enabled: return is_form_control(e) && !is_disabled(e);
+    case K::Not: return !matches_any(*p.list, e);
+    case K::Is:
+    case K::Where: return matches_any(*p.list, e);
+    }
+    return false;
+}
+
+bool matches_from(const ComplexSelector& s, size_t i, const dom::Element& e) {
+    for (const SimpleSelector& simple : s.compounds[i])
+        if (!matches_simple(simple, e)) return false;
+    if (i + 1 == s.compounds.size()) return true;
+    using C = ComplexSelector::Combinator;
+    switch (s.combinators[i]) {
+    case C::Descendant:
+        for (const dom::Element* a = parent_element(e); a; a = parent_element(*a))
+            if (matches_from(s, i + 1, *a)) return true;
+        return false;
+    case C::Child: {
+        const dom::Element* parent = parent_element(e);
+        return parent && matches_from(s, i + 1, *parent);
+    }
+    case C::NextSibling:
+    case C::SubsequentSibling: {
+        if (!e.parent()) return false;
+        const auto& siblings = e.parent()->children();
+        auto it = std::find(siblings.begin(), siblings.end(), &e);
+        while (it != siblings.begin()) {
+            --it;
+            const dom::Element* sibling = (*it)->as_element();
+            if (!sibling) continue;
+            if (matches_from(s, i + 1, *sibling)) return true;
+            if (s.combinators[i] == C::NextSibling) return false;
+        }
+        return false;
+    }
+    }
+    return false;
+}
+
+Specificity max_specificity(const SelectorList& list) {
+    Specificity most;
+    for (const auto& s : list) most = std::max(most, specificity(s));
+    return most;
+}
+
+}  // namespace
+
+std::optional<SelectorList> parse_selector_list(const std::vector<ComponentValue>& prelude) {
+    return SelectorParser::list(prelude, false);
+}
+
+bool matches(const ComplexSelector& selector, const dom::Element& element) {
+    return matches_from(selector, 0, element);
+}
+
+Specificity specificity(const ComplexSelector& selector) {
+    Specificity s;
+    for (const auto& compound : selector.compounds) {
+        for (const auto& simple : compound) {
+            if (std::holds_alternative<IdSelector>(simple)) {
+                s.a++;
+            } else if (auto* type = std::get_if<TypeSelector>(&simple)) {
+                if (type->name != U"*") s.c++;
+            } else if (auto* pseudo = std::get_if<PseudoClass>(&simple)) {
+                using K = PseudoClass::Kind;
+                if (pseudo->kind == K::Where) continue;
+                if (pseudo->kind == K::Not || pseudo->kind == K::Is) {
+                    Specificity inner = max_specificity(*pseudo->list);
+                    s.a += inner.a;
+                    s.b += inner.b;
+                    s.c += inner.c;
+                } else {
+                    s.b++;
+                }
+            } else {
+                s.b++;  // classes and attributes
+            }
+        }
+    }
+    return s;
+}
+
+}  // namespace css

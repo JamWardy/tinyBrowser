@@ -66,12 +66,44 @@ As in `DESIGN.md`:
 
 ## Stage 3: CSS
 
-- [ ] Design it in `DESIGN.md`, after reading the specs for it
-- [ ] Parsing style sheets
-- [ ] Selectors, the cascade, inheritance and custom properties
-- [ ] The box model, colours and fonts
-- [ ] Flexbox
-- [ ] Try it by hand
+As in `DESIGN.md`, in three parts, each tried by hand and committed.
+Parts 1 and 2 were built together, as both rewrite layout:
+
+- [x] Design it in `DESIGN.md`, after reading the specs for it
+
+Part 1, from CSS text to computed styles:
+
+- [x] The tokeniser and parser, in `css/tokeniser.cpp` and
+      `css/parser.cpp`
+- [x] Selectors: parsing, matching and specificity, in
+      `css/selectors.cpp`
+- [x] Values and properties: lengths, colours, keywords, shorthands,
+      initial values and inheritance, in `css/properties.cpp`
+- [x] The default style sheet, `css/html.css`, built into the binary
+- [x] Presentational hints, in `css/hints.cpp`
+- [x] `<style>`, `<link rel=stylesheet>` and `style` attributes
+- [x] The cascade, computed values and `var()`, in `css/cascade.cpp`
+- [x] Fonts from `font-family`, weight, style and size, in `platform/`
+- [x] Layout and paint using computed `display`, fonts, colours,
+      `white-space` and `text-decoration`, in place of stage 2's
+      table
+- [x] Try it by hand
+
+Part 2, the box model:
+
+- [x] Block widths and heights, `min-`/`max-`, `box-sizing`, and
+      margin collapsing
+- [x] Inline boxes' margins, borders, padding and backgrounds, and line
+      heights from every inline box
+- [x] `inline-block`, `text-align` and list markers
+- [x] Backgrounds, borders, `border-radius` and `opacity` in paint
+- [x] Try it by hand
+
+Part 3, flexbox:
+
+- [ ] Flex items, `order`, and the flex layout algorithm, in
+      `layout/flex.cpp`
+- [ ] Try it by hand: the shop's three pages against Chrome
 
 ## Stage 4: grid
 

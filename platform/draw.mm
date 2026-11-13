@@ -1,0 +1,189 @@
+// Drawing the display list with CoreGraphics and CoreText.
+
+#import <CoreGraphics/CoreGraphics.h>
+
+#include <algorithm>
+#include <vector>
+
+#include "platform/internal.h"
+#include "platform/platform.h"
+
+namespace platform {
+
+namespace {
+
+CGColorRef cg_colour(const paint::Colour& c) {
+    return CGColorCreateSRGB(c.r / 255.0, c.g / 255.0, c.b / 255.0, c.a);
+}
+
+void set_fill(CGContextRef context, const paint::Colour& c) {
+    CGContextSetRGBFillColor(context, c.r / 255.0, c.g / 255.0, c.b / 255.0, c.a);
+}
+
+void set_stroke(CGContextRef context, const paint::Colour& c) {
+    CGContextSetRGBStrokeColor(context, c.r / 255.0, c.g / 255.0, c.b / 255.0, c.a);
+}
+
+// A rectangle with each corner rounded by its own radius, shrunk so
+// neighbouring radii never overlap, as CSS Backgrounds 3 says.
+CGPathRef rounded_rect(paint::Rect r, paint::Radii radii) {
+    double scale = 1;
+    auto fit = [&](double a, double b, double side) {
+        if (a + b > side && a + b > 0) scale = std::min(scale, side / (a + b));
+    };
+    fit(radii[0], radii[1], r.width);
+    fit(radii[3], radii[2], r.width);
+    fit(radii[0], radii[3], r.height);
+    fit(radii[1], radii[2], r.height);
+    for (double& radius : radii) radius = std::max(0.0, radius * scale);
+
+    CGMutablePathRef path = CGPathCreateMutable();
+    double x0 = r.x, y0 = r.y, x1 = r.x + r.width, y1 = r.y + r.height;
+    CGPathMoveToPoint(path, nullptr, x0 + radii[0], y0);
+    CGPathAddArcToPoint(path, nullptr, x1, y0, x1, y0 + radii[1], radii[1]);
+    CGPathAddArcToPoint(path, nullptr, x1, y1, x1 - radii[2], y1, radii[2]);
+    CGPathAddArcToPoint(path, nullptr, x0, y1, x0, y1 - radii[3], radii[3]);
+    CGPathAddArcToPoint(path, nullptr, x0, y0, x0 + radii[0], y0, radii[0]);
+    CGPathCloseSubpath(path);
+    return path;
+}
+
+bool has_radius(const paint::Radii& radii) {
+    return std::any_of(radii.begin(), radii.end(), [](double r) { return r > 0; });
+}
+
+void fill_rect(CGContextRef context, const paint::FillRect& f) {
+    set_fill(context, f.colour);
+    if (!has_radius(f.radii)) {
+        CGContextFillRect(context, CGRectMake(f.rect.x, f.rect.y, f.rect.width, f.rect.height));
+        return;
+    }
+    CGPathRef path = rounded_rect(f.rect, f.radii);
+    CGContextAddPath(context, path);
+    CGContextFillPath(context);
+    CGPathRelease(path);
+}
+
+void dash_for(CGContextRef context, css::BorderStyle style, double width) {
+    if (style == css::BorderStyle::Dashed) {
+        CGFloat dash[] = {static_cast<CGFloat>(width * 3), static_cast<CGFloat>(width * 3)};
+        CGContextSetLineDash(context, 0, dash, 2);
+    } else if (style == css::BorderStyle::Dotted) {
+        CGFloat dash[] = {static_cast<CGFloat>(width), static_cast<CGFloat>(width)};
+        CGContextSetLineDash(context, 0, dash, 2);
+    } else {
+        CGContextSetLineDash(context, 0, nullptr, 0);
+    }
+}
+
+void draw_border(CGContextRef context, const paint::DrawBorder& b) {
+    const auto& w = b.widths;
+    paint::Rect r = b.rect;
+    bool uniform = w[0] == w[1] && w[1] == w[2] && w[2] == w[3] && b.colours[0] == b.colours[1] &&
+                   b.colours[1] == b.colours[2] && b.colours[2] == b.colours[3] && b.styles[0] == b.styles[1] &&
+                   b.styles[1] == b.styles[2] && b.styles[2] == b.styles[3];
+    CGContextSaveGState(context);
+    if (uniform && w[0] > 0) {
+        // One stroke along the middle of the border, so rounded corners
+        // follow the radii.
+        double half = w[0] / 2;
+        paint::Radii inner = b.radii;
+        for (double& radius : inner) radius = std::max(0.0, radius - half);
+        set_stroke(context, b.colours[0]);
+        if (b.styles[0] == css::BorderStyle::Double) {
+            // Two lines a third of the width each, a third apart.
+            double third = w[0] / 3;
+            CGContextSetLineWidth(context, third);
+            for (double inset : {third / 2, w[0] - third / 2}) {
+                paint::Radii radii = b.radii;
+                for (double& radius : radii) radius = std::max(0.0, radius - inset);
+                CGPathRef path = rounded_rect({r.x + inset, r.y + inset, r.width - 2 * inset, r.height - 2 * inset}, radii);
+                CGContextAddPath(context, path);
+                CGContextStrokePath(context);
+                CGPathRelease(path);
+            }
+        } else {
+            CGContextSetLineWidth(context, w[0]);
+            dash_for(context, b.styles[0], w[0]);
+            CGPathRef path = rounded_rect({r.x + half, r.y + half, r.width - w[0], r.height - w[0]}, inner);
+            CGContextAddPath(context, path);
+            CGContextStrokePath(context);
+            CGPathRelease(path);
+        }
+        CGContextRestoreGState(context);
+        return;
+    }
+    // Sides that differ are drawn one at a time, each a trapezoid
+    // mitred at the corners; rounded corners are drawn square.
+    double x0 = r.x, y0 = r.y, x1 = r.x + r.width, y1 = r.y + r.height;
+    CGPoint outer[4] = {{x0, y0}, {x1, y0}, {x1, y1}, {x0, y1}};
+    CGPoint inner[4] = {{x0 + w[3], y0 + w[0]}, {x1 - w[1], y0 + w[0]}, {x1 - w[1], y1 - w[2]}, {x0 + w[3], y1 - w[2]}};
+    for (int side = 0; side < 4; side++) {
+        if (w[side] <= 0) continue;
+        int next = (side + 1) % 4;
+        if (b.styles[side] == css::BorderStyle::Dashed || b.styles[side] == css::BorderStyle::Dotted) {
+            CGPoint a = {(outer[side].x + inner[side].x) / 2, (outer[side].y + inner[side].y) / 2};
+            CGPoint z = {(outer[next].x + inner[next].x) / 2, (outer[next].y + inner[next].y) / 2};
+            set_stroke(context, b.colours[side]);
+            CGContextSetLineWidth(context, w[side]);
+            dash_for(context, b.styles[side], w[side]);
+            CGContextMoveToPoint(context, a.x, a.y);
+            CGContextAddLineToPoint(context, z.x, z.y);
+            CGContextStrokePath(context);
+            continue;
+        }
+        set_fill(context, b.colours[side]);
+        auto between = [](CGPoint a, CGPoint z, double t) {
+            return CGPoint{a.x + (z.x - a.x) * t, a.y + (z.y - a.y) * t};
+        };
+        // A double border is its outer and inner thirds.
+        std::vector<std::pair<double, double>> bands = {{0, 1}};
+        if (b.styles[side] == css::BorderStyle::Double) bands = {{0, 1.0 / 3}, {2.0 / 3, 1}};
+        for (auto [from, to] : bands) {
+            CGPoint a = between(outer[side], inner[side], from), z = between(outer[next], inner[next], from);
+            CGPoint c = between(outer[next], inner[next], to), d = between(outer[side], inner[side], to);
+            CGContextMoveToPoint(context, a.x, a.y);
+            CGContextAddLineToPoint(context, z.x, z.y);
+            CGContextAddLineToPoint(context, c.x, c.y);
+            CGContextAddLineToPoint(context, d.x, d.y);
+            CGContextClosePath(context);
+            CGContextFillPath(context);
+        }
+    }
+    CGContextRestoreGState(context);
+}
+
+}  // namespace
+
+void draw(CGContextRef context, const paint::DisplayList& list, double top, double bottom) {
+    // The view's y goes down, so text would come out upside down without
+    // flipping it back.
+    CGContextSetTextMatrix(context, CGAffineTransformMakeScale(1, -1));
+    for (const paint::Command& command : list) {
+        if (auto* f = std::get_if<paint::FillRect>(&command)) {
+            if (f->rect.y > bottom || f->rect.y + f->rect.height < top) continue;
+            fill_rect(context, *f);
+        } else if (auto* b = std::get_if<paint::DrawBorder>(&command)) {
+            if (b->rect.y > bottom || b->rect.y + b->rect.height < top) continue;
+            draw_border(context, *b);
+        } else if (auto* t = std::get_if<paint::DrawText>(&command)) {
+            double size = font_metrics(t->font).ascent + font_metrics(t->font).descent;
+            if (t->baseline + size < top || t->baseline - size > bottom) continue;
+            CGColorRef colour = cg_colour(t->colour);
+            CTLineRef line = make_line(t->text, t->font, colour);
+            CGContextSetTextPosition(context, t->x, t->baseline);
+            CTLineDraw(line, context);
+            CFRelease(line);
+            CGColorRelease(colour);
+        } else if (auto* o = std::get_if<paint::BeginOpacity>(&command)) {
+            CGContextSaveGState(context);
+            CGContextSetAlpha(context, o->opacity);
+            CGContextBeginTransparencyLayer(context, nullptr);
+        } else {
+            CGContextEndTransparencyLayer(context);
+            CGContextRestoreGState(context);
+        }
+    }
+}
+
+}  // namespace platform

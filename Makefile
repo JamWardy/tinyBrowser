@@ -1,7 +1,8 @@
 CXX ?= c++
 # compile_flags.txt repeats these, for clangd, with -xobjective-c++ so it
 # reads .h and .mm files right.
-CXXFLAGS = -std=c++20 -Wall -Wextra -Wpedantic -g -I.
+# build/ holds generated sources too, such as css/html_css.inc.
+CXXFLAGS = -std=c++20 -Wall -Wextra -Wpedantic -g -I. -Ibuild
 # platform/ is Objective-C++, with ARC managing its Cocoa objects.
 OBJCXXFLAGS = $(CXXFLAGS) -fobjc-arc
 LDLIBS = -framework Cocoa -framework CoreText
@@ -11,9 +12,11 @@ SRCS = main.cpp \
        net/url.cpp net/http.cpp \
        html/input.cpp html/tokeniser.cpp html/tree_builder.cpp \
        dom/node.cpp \
+       css/tokeniser.cpp css/parser.cpp css/selectors.cpp css/properties.cpp \
+       css/cascade.cpp css/hints.cpp \
        layout/box_tree.cpp layout/layout.cpp \
        paint/paint.cpp
-MMSRCS = platform/text.mm platform/window.mm
+MMSRCS = platform/text.mm platform/draw.mm platform/window.mm
 
 # Objects and .d files go in build/, in the same folders as their sources.
 OBJS = $(SRCS:%.cpp=build/%.o) $(MMSRCS:%.mm=build/%.o)
@@ -33,6 +36,13 @@ build/%.o: %.cpp
 build/%.o: %.mm
 	@mkdir -p $(dir $@)
 	$(CXX) $(OBJCXXFLAGS) -MMD -MP -c $< -o $@
+
+# The default style sheet, built into the binary as a string literal.
+build/css/html_css.inc: css/html.css
+	@mkdir -p $(dir $@)
+	{ printf 'UR"css('; cat $<; printf ')css"\n'; } > $@
+
+build/css/cascade.o: build/css/html_css.inc
 
 clean:
 	rm -rf build tinybrowser

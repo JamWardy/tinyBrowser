@@ -138,6 +138,7 @@ Each one is designed here in full before it's built.
    scrolling, and following links. Designed in full below.
 3. **CSS:** parsing style sheets, selectors, the cascade, inheritance,
    custom properties, the box model, colours and fonts, and flexbox.
+   Designed in full below.
 4. **Grid:** CSS grid layout.
 5. **Tables:** table layout, as CSS 2.1 section 17 has it.
 6. **Forms:** inputs and buttons, focus, typing, and submitting.
@@ -439,3 +440,187 @@ callbacks for a new width, a click and going back.
 - Following a link to the same page with another fragment loads it
   again from the top; scrolling to the fragment's element waits for
   later.
+
+## Stage 3: CSS
+
+Stage 3 replaces stage 2's hard-coded `display` table, Times-only text
+and blue links with CSS: the browser's default style sheet, the page's
+own, and the box model and flexbox to lay them out. `css/` holds
+everything up to each element's computed style; `layout/` uses it.
+
+### Parsing
+
+`css/tokeniser.cpp` and `css/parser.cpp` are the CSS Syntax spec's
+algorithms (Level 3, sections 4 and 5), with its names: the input is
+preprocessed (CR, CRLF and FF become LF, NUL and surrogates U+FFFD),
+tokenised into ident, function, at-keyword, hash, string, url, number,
+percentage, dimension, whitespace and delimiter tokens and the rest,
+then parsed into rules, declarations and component values (functions
+and `()`, `[]` and `{}` blocks). Bad CSS is skipped exactly as the spec
+says: an unknown property or a value that doesn't parse drops that one
+declaration, a bad selector drops that one rule.
+
+What's left out:
+
+- At-rules are parsed, so they're skipped cleanly, but none applies:
+  `@media`, `@import`, `@supports`, `@font-face`, `@layer` and the
+  rest wait for a later stage.
+- Nested style rules (CSS Nesting) are parsed but not applied.
+
+### Where styles come from
+
+- The default style sheet, `css/html.css`: the CSS the HTML spec's
+  Rendering section gives, for the elements and properties tinybrowser
+  supports, built into the binary and parsed once. It's the
+  user-agent origin, as Chrome's `html.css` is. Stage 2's `display`
+  table and blue links now come from here.
+- Presentational hints, from old attributes, in `css/hints.cpp`, as
+  the HTML spec's Rendering section maps them: `bgcolor`, `text`,
+  `link` and the margin attributes on `body`; `align` on `div`, `p`
+  and headings; `width`, `height` and `border` on `table`, `td`, `th`
+  and `img`; `color` and `size` on `font`. As the HTML spec says, they
+  enter the cascade as author-level declarations with zero
+  specificity, before the page's own CSS.
+- The page's style sheets: each `<style>` element's text, and each
+  `<link rel=stylesheet href>`, fetched after the page and waited for
+  before the first layout, in document order. A style sheet that
+  fails to load is skipped.
+- `style="..."` attributes, parsed as a block's contents.
+
+### Selectors
+
+`css/selectors.cpp` parses and matches Selectors Level 4's commonly
+used core: type selectors and `*`; `.class` and `#id`; attribute
+selectors (`[a]`, `=`, `~=`, `|=`, `^=`, `$=`, `*=`, with the `i` and
+`s` flags); the descendant, `>`, `+` and `~` combinators; `:not()`,
+`:is()` and `:where()`; and the pseudo-classes `:root`, `:empty`,
+`:first-child`, `:last-child`, `:only-child`, `:nth-child()` and
+`:nth-last-child()` (with `An+B`), `:first-of-type` and the rest of
+that family, `:link` and `:any-link`, `:checked`, `:disabled` and
+`:enabled`. A selector it doesn't know, `:hover` or `::before` among
+them, makes its rule invalid, as browsers treat a selector they don't
+support.
+
+Matching runs right to left, from the element out through its
+ancestors and siblings, as browsers do. Specificity is Selectors 4's:
+IDs, then classes, attributes and pseudo-classes, then types, with
+`:is()` and `:not()` taking their most specific argument's and
+`:where()` none. In quirks mode, classes and IDs match ignoring ASCII
+case, as Selectors says.
+
+### The cascade
+
+`css/cascade.cpp` finds each element's declarations and sorts them as
+CSS Cascade Level 5 does: by origin and importance (normal
+user-agent, then author, then important author, then important
+user-agent), then whether they come from a `style` attribute (which
+wins at the same importance), then specificity, then order of
+appearance. There's no user style sheet, and no layers, animations or
+transitions.
+
+Then each property's value goes through CSS's value stages: the
+cascaded value, or, without one, the parent's value for an inherited
+property and the initial value otherwise; `inherit`, `initial`,
+`unset` and `revert` as Cascade defines them; then the computed value,
+with lengths in `em`, `rem` and the like turned into pixels and
+keywords such as `bolder` resolved. Percentages stay percentages until
+layout, which turns them into used values.
+
+Custom properties (`--name`) are inherited, and `var()` is replaced at
+computed-value time, with its fallback, as CSS Custom Properties 1
+says. A `var()` that fails, or a cycle of them, makes the property
+behave as `unset`, the spec's "invalid at computed-value time".
+
+### Properties and values
+
+The properties, each with its initial value, whether it's inherited,
+and its shorthands:
+
+- Display and the box model: `display` (`none`, `block`, `inline`,
+  `inline-block`, `list-item`, `flex`, `inline-flex`, `flow-root`;
+  `grid` and the table values are `block` until stages 4 and 5);
+  `margin`, `padding`, `border` (widths, styles and colours, with
+  every shorthand), `border-radius`, `width`, `height`, the `min-` and
+  `max-` sizes, and `box-sizing`.
+- Colour and backgrounds: `color`, `background-color` (and the
+  `background` shorthand's colour; images wait), `opacity`.
+- Fonts and text: `font-family`, `font-size`, `font-weight`,
+  `font-style`, the `font` shorthand, `line-height`, `text-align`,
+  `text-decoration` (`underline`, `overline`, `line-through`, with its
+  colour), `white-space` (all five values), `list-style-type` and
+  `list-style-position`.
+- Flexbox: `flex-direction`, `flex-wrap`, `flex-flow`, `flex-grow`,
+  `flex-shrink`, `flex-basis`, `flex`, `order`, `justify-content`,
+  `align-items`, `align-self`, `align-content`, and `gap`, `row-gap`
+  and `column-gap`.
+- Custom properties.
+
+Values, from CSS Values 4 and CSS Color 4: lengths in `px`, `em`,
+`rem`, `ex` and `ch` (half an em each, CSS Values' fallback for when
+the font isn't measured), `vw` and `vh`, and `pt`, `pc`,
+`in`, `cm`, `mm` and `Q`; percentages; numbers; colours as hex (3, 4,
+6 or 8 digits), `rgb()` and `rgba()`, `hsl()` and `hsla()` (both the
+comma and space syntaxes), the 148 named colours, `transparent`,
+`currentColor`, and the system colours the default style sheet uses
+(`Canvas`, `CanvasText`, `LinkText` and the like); and the CSS-wide
+keywords. `calc()` waits.
+
+Fonts: `font-family` is a list, tried in order with CoreText:
+`serif` is Times, `sans-serif` Helvetica, `monospace` Menlo,
+`system-ui` and `-apple-system` the system font (San Francisco), and
+any other name an installed family. A weight of 600 or more is bold,
+and `italic` and `oblique` italic. The keyword sizes are CSS Fonts 4's
+scale around `medium`, 16px.
+
+### Layout with the box model
+
+Layout, from stage 2, now follows CSS 2.1's box model and visual
+formatting rules for the properties above:
+
+- Block widths as CSS 2.1 section 10.3.3 has them: margins, borders,
+  padding and width add up to the containing block's width, with
+  `auto` margins centring a block of fixed width; `min-width` and
+  `max-width` (10.4); `box-sizing`.
+- Heights: content height for `auto`, else the given height, with
+  `min-height` and `max-height` (10.6.3, 10.7). A percentage height
+  counts only where the containing block's height is fixed.
+- Vertical margins collapse as CSS 2.1 section 8.3.1 says: between
+  siblings, between a block and its first or last child when no
+  border, padding or clearance separates them, and through empty
+  blocks.
+- Inline formatting: text in each run's own font and colour; inline
+  elements' horizontal margins, borders and padding take room on the
+  line, and their backgrounds and borders are drawn on each line they
+  cover; a line is tall enough for every inline box on it, each
+  centred in its `line-height` with half the leading above and half
+  below, aligned at the baseline (CSS 2.1 section 10.8). Other
+  `vertical-align` values wait.
+- `text-align` (`left`, `right`, `center`, `justify`, `start`, `end`);
+  `text-decoration` drawn across the decorating box's text and its
+  inline descendants', as CSS Text Decoration 3 propagates it.
+- `inline-block`: laid out as a block of shrink-to-fit width (CSS 2.1
+  section 10.3.9) sitting on the line, its baseline that of its last
+  line.
+- List items: a marker outside the box, to the left of its first line,
+  for `disc`, `circle`, `square`, `decimal`, `lower-alpha`,
+  `upper-alpha`, `lower-roman` and `upper-roman`, counted among the
+  list's items.
+- Flexbox: CSS Flexible Box Layout 1's layout algorithm (section 9), in
+  its order: flex items (with anonymous ones around text), `order`,
+  the flex base and hypothetical main sizes, collecting items into
+  lines, resolving flexible lengths with freezing, cross sizes with
+  baseline alignment and stretching, `justify-content` and auto
+  margins, `align-items` and `align-self`, `align-content`, and `gap`.
+  A flex item's automatic minimum size is its min-content width.
+- Floats and positioning (`float`, `position`) are later work: a
+  floated or positioned element is laid out in normal flow.
+
+### Paint
+
+The display list gains backgrounds (with rounded corners), borders
+(solid, dashed, dotted and double; `groove`, `ridge`, `inset` and
+`outset` are drawn solid), text in a font and colour, list markers,
+text decorations, and an opacity group around an element with
+`opacity` below 1, all in CSS 2.1's painting order for blocks in
+normal flow: each box's background and border, then its children, then
+its text.

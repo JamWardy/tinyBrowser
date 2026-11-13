@@ -1,0 +1,58 @@
+#pragma once
+
+#include <memory>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include "css/parser.h"
+#include "css/properties.h"
+#include "css/selectors.h"
+#include "css/style.h"
+#include "dom/node.h"
+
+namespace css {
+
+enum class Origin { UserAgent, Author };
+
+// A declaration ready for the cascade: checked against its property's
+// grammar when it was read, unless it holds var() or sets a custom
+// property, which can only be checked once the variables are known.
+struct CascadeDeclaration {
+    enum class Kind { Parsed, Initial, Inherit, Unset, Revert, Pending, Custom };
+    Kind kind;
+    std::u32string name;                // the property or shorthand as written
+    std::vector<PropertyId> longhands;  // what it sets; empty for a custom property
+    std::vector<std::pair<PropertyId, Specified>> values;  // for Parsed
+    std::vector<ComponentValue> raw;    // for Pending and Custom
+    bool important = false;
+};
+
+// Checks each declaration, keeping the valid ones, as the CSS Syntax
+// spec's "valid in the current context" does.
+std::vector<CascadeDeclaration> prepare(const std::vector<Declaration>& declarations);
+
+struct StyleRule {
+    SelectorList selectors;
+    std::vector<CascadeDeclaration> declarations;
+};
+
+struct StyleSheet {
+    Origin origin;
+    std::vector<StyleRule> rules;
+};
+
+StyleSheet make_style_sheet(std::u32string_view text, Origin origin);
+
+// The default style sheet, css/html.css, parsed once.
+const StyleSheet& user_agent_style_sheet();
+
+using StyleMap = std::unordered_map<const dom::Element*, std::unique_ptr<ComputedStyle>>;
+
+// Every element's computed style, from the default style sheet, its
+// presentational hints, the page's style sheets in order, and its style
+// attribute.
+StyleMap compute_styles(const dom::Document& document, const std::vector<StyleSheet>& author_sheets,
+                        double viewport_width, double viewport_height);
+
+}  // namespace css

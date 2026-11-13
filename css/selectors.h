@@ -1,0 +1,76 @@
+#pragma once
+
+#include <memory>
+#include <optional>
+#include <string>
+#include <variant>
+#include <vector>
+
+#include "css/parser.h"
+#include "dom/node.h"
+
+namespace css {
+
+struct ComplexSelector;
+using SelectorList = std::vector<ComplexSelector>;
+
+struct TypeSelector {
+    std::u32string name;  // lowercased; "*" for the universal selector
+};
+struct IdSelector {
+    std::u32string name;
+};
+struct ClassSelector {
+    std::u32string name;
+};
+struct AttributeSelector {
+    enum class Match { Exists, Equals, Includes, DashMatch, Prefix, Suffix, Substring };
+    std::u32string name;  // lowercased
+    Match match = Match::Exists;
+    std::u32string value;
+    bool ignore_case = false;  // the i flag
+};
+// An+B, for :nth-child() and its family.
+struct Nth {
+    int a = 0, b = 0;
+};
+struct PseudoClass {
+    enum class Kind {
+        Root, Empty, FirstChild, LastChild, OnlyChild, NthChild, NthLastChild,
+        FirstOfType, LastOfType, OnlyOfType, NthOfType, NthLastOfType,
+        Link, AnyLink, Checked, Disabled, Enabled, Not, Is, Where,
+    };
+    Kind kind;
+    Nth nth;
+    // The argument of :not(), :is() and :where().
+    std::shared_ptr<SelectorList> list;
+};
+
+using SimpleSelector = std::variant<TypeSelector, IdSelector, ClassSelector, AttributeSelector, PseudoClass>;
+using CompoundSelector = std::vector<SimpleSelector>;
+
+// Compound selectors joined by combinators, kept rightmost first, as
+// matching goes: compounds[0] is the subject, combinators[i] joins
+// compounds[i] to the one left of it, compounds[i + 1].
+struct ComplexSelector {
+    enum class Combinator { Descendant, Child, NextSibling, SubsequentSibling };
+    std::vector<CompoundSelector> compounds;
+    std::vector<Combinator> combinators;
+};
+
+// IDs, then classes, attributes and pseudo-classes, then types.
+struct Specificity {
+    int a = 0, b = 0, c = 0;
+    auto operator<=>(const Specificity&) const = default;
+};
+
+// A rule's prelude as a selector list, or nullopt if any of it is
+// invalid or unsupported, which drops the whole rule.
+std::optional<SelectorList> parse_selector_list(const std::vector<ComponentValue>& prelude);
+
+// Whether a selector matches an element.
+bool matches(const ComplexSelector& selector, const dom::Element& element);
+
+Specificity specificity(const ComplexSelector& selector);
+
+}  // namespace css
