@@ -103,7 +103,7 @@ Part 3, flexbox:
 
 - [x] Flex items, `order`, and the flex layout algorithm, in
       `layout/flex.cpp`
-- [ ] Try it by hand: the shop's three pages against Chrome
+- [x] Try it by hand: the shop's three pages against Chrome
 
 ## Stage 4: grid
 
