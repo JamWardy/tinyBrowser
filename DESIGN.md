@@ -1,0 +1,293 @@
+# How tinybrowser works
+
+A web browser in C++, for learning how real ones such as Chrome work,
+as tinyproxy is for nginx. Understanding comes first. It's built to
+the web's specs, cut down to a subset, and where a spec leaves a choice
+to the browser, it does what Chromium does. But it isn't a copy: where
+a name in Chromium would make it harder to follow, it uses a clearer
+one and gives Chromium's alongside. It uses ideas from Chromium and V8,
+never their code.
+
+It's C++20 and its standard library, plus macOS's own APIs to draw:
+Cocoa for the window and input, CoreGraphics for shapes, and CoreText
+to measure and draw text. Only `platform/`, in Objective-C++ (`.mm`),
+touches them; everything else is plain C++. So it runs only on macOS.
+It's built with `make`, as `../tinysql/` and `../tinyproxy/` are.
+
+It has two halves, kept apart as Chrome keeps them:
+
+- **The engine** runs JavaScript, as V8 does: it parses scripts and
+  runs them, and knows nothing of pages, the DOM or the network.
+- **The browser** is everything else, as Blink and the rest of Chrome
+  are: fetching, parsing HTML and CSS, layout, drawing, and the
+  objects scripts are given, such as `document`, `fetch` and
+  `localStorage`. It's the engine's host: the runtime around it.
+
+Each stage's details are written here, after reading the specs it
+follows, before that stage is built. The stages are under "Stages" and
+in `TODO.md`.
+
+## The specs
+
+| Part | Spec |
+|---|---|
+| URLs, `URLSearchParams` | WHATWG URL |
+| HTTP | RFC 9112 (HTTP/1.1) and RFC 9110 (HTTP semantics) |
+| Bytes to text | WHATWG Encoding |
+| Parsing HTML, the DOM it builds | WHATWG HTML, "Parsing HTML documents"; WHATWG DOM |
+| Styles and layout | CSS 2.1; CSS Cascade 4; CSS Custom Properties 1; CSS Flexible Box Layout 1; CSS Grid Layout 1 |
+| JavaScript, with modules and regular expressions | ECMAScript (ECMA-262) |
+| The DOM's objects in JavaScript | Web IDL |
+| The event loop, scripts, `localStorage`, `location`, `history`, `atob` | WHATWG HTML |
+| Fetching, origins and CORS | WHATWG Fetch; WHATWG HTML, "Origin" |
+| `crypto.randomUUID()` | Web Crypto |
+
+## Terms
+
+- **Document:** one page, the tree of nodes that parsing HTML builds
+  (the DOM).
+- **Origin:** a page's scheme, host and port. `http://localhost:8080`
+  and `http://localhost:8000` are different origins, as their ports
+  differ.
+- **Engine:** the JavaScript engine, as above (V8's job).
+- **Host:** what the engine runs in, the browser, which gives scripts
+  everything that isn't the language itself (ECMAScript calls it the
+  host, and leaves to it such things as when promise jobs run).
+
+## Showing a page
+
+A page goes through these steps, as Chromium's do, each one's output
+the next one's input:
+
+```
+URL ─► fetch ─► tokenise ─► build the tree ─► style ─► layout ─► paint ─► draw
+                (HTML spec's two parsing stages)  computed   fragment   display
+                          DOM                     styles     tree       list
+```
+
+- **Fetch:** the bytes of the page, over HTTP.
+- **Tokenise and build the tree:** the HTML spec's two parsing stages.
+  The tokeniser is a state machine that turns characters into tokens
+  (DOCTYPE, start tag, end tag, comment, character, end of file), and
+  tree construction turns tokens into the document, by insertion mode
+  (such as "in head" and "in body"), with the stack of open elements.
+- **Style:** each element's computed style, from the cascade:
+  origin and importance, then specificity, then order. Values go
+  through CSS 2.1's stages: specified, computed, used, actual.
+- **Layout:** each box's size and position, as CSS 2.1's visual
+  formatting model says: block boxes stacked down the page, inline
+  boxes across it in line boxes. Its output is the fragment tree,
+  Chromium's name for it.
+- **Paint:** what to draw, in order, as a list of drawing commands:
+  the display list, Chromium's name for it.
+- **Draw:** the display list drawn into the window by `platform/`.
+
+## Scripts
+
+The engine runs scripts; the browser decides when, with the HTML
+spec's event loop:
+
+- Run the oldest task from a task queue (a click, a timer, a reply
+  arriving), then run every microtask (promise callbacks), then, when
+  it's time to show a new frame, update the rendering: style, layout
+  and paint again.
+- Promises are the engine's, but when their callbacks run is the
+  host's: ECMAScript asks the host to schedule each promise job, and
+  HTML puts it on the microtask queue.
+- The DOM's objects reach scripts through bindings, as Blink's do from
+  the specs' Web IDL: each DOM class in C++ gets a JavaScript object
+  that wraps it.
+
+## The network
+
+tinybrowser has its own HTTP/1.1 client, on sockets, as Chrome has its
+own network stack. There's no TLS, as across tinyAmazon, so only
+`http://` URLs load.
+
+What a page may do across origins follows WHATWG Fetch:
+
+- A page may read a reply from another origin only if the reply allows
+  it, with `Access-Control-Allow-Origin` set to `*` or to the page's
+  origin (CORS).
+- A request that isn't a CORS-safelisted one, such as a `POST` with
+  `Content-Type: application/json` or any request with an
+  `Authorization` header, first sends an `OPTIONS` preflight, with
+  `Access-Control-Request-Method` and `-Headers`, and goes ahead only
+  if the reply allows them.
+- `localStorage` is kept per origin.
+
+## Processes
+
+At first, one process does it all. Later, as a stage, it's split as
+Chrome is:
+
+- **The browser process:** the window, input, and the network: it
+  fetches each page it navigates to.
+- **The renderer process:** parsing, style, layout, paint and the
+  engine, for the page, with no network or window of its own; it asks
+  the browser process for both.
+
+## Stages
+
+Each one is designed here in full before it's built.
+
+1. **Fetch and show text:** URLs, the HTTP client, decoding, the HTML
+   tokeniser, and the page's text printed. Designed in full below.
+2. **The DOM, layout and drawing:** tree construction, block and
+   inline layout with line wrapping, painting into a window,
+   scrolling, and following links.
+3. **CSS:** parsing style sheets, selectors, the cascade, inheritance,
+   custom properties, the box model, colours and fonts, and flexbox.
+4. **Grid:** CSS grid layout.
+5. **Forms:** inputs and buttons, focus, typing, and submitting.
+6. **JavaScript:** the engine, first as a tree-walking interpreter that
+   runs the parsed program directly, with closures, objects,
+   prototypes, classes, arrow functions, template strings, promises,
+   `async`/`await`, modules, and regular expressions on a backtracking
+   matcher, as V8's Irregexp is one; then the DOM bindings, the event
+   loop, and the browser's objects the shop's pages use, such as
+   `location`, `history`, `URLSearchParams` and `atob`.
+7. **Origins:** same-origin rules, CORS with preflights, and
+   `localStorage`.
+8. **Bytecode:** the engine compiles each function to bytecode and
+   runs that, as V8's Ignition does: a register machine with an
+   accumulator.
+9. **Processes:** the browser process and the renderer process, as
+   above.
+
+## Stage 1: fetch and show text
+
+### Running it
+
+```
+make -C tinybrowser
+tinybrowser/tinybrowser http://localhost:8080/
+```
+
+It takes one URL, prints the page's text to standard output, and
+exits. A URL that doesn't parse, one that isn't `http:`, or a network
+error is reported on standard error, with exit status 1. A reply such
+as a `404` is still a page, and its text is printed, as a browser
+shows a server's error page.
+
+### URLs
+
+`net/url.cpp` is the URL spec's basic URL parser, a state machine over
+code points, and its serialiser. A URL is a scheme, a username and
+password, a host (or none), a port (none when it's the scheme's
+default, such as 80 for `http`), a path (a list of segments, or one
+opaque string for URLs such as `mailto:x`), a query and a fragment.
+It parses relative URLs against a base, which stage 2's links need.
+
+Hosts are parsed as the spec says: an IPv6 address in brackets, an
+IPv4 address (with its old forms, such as `0x7f.1`), or a domain,
+which is percent-decoded, lowercased, and refused if it holds a
+forbidden code point; a URL whose scheme isn't special (`http`,
+`https`, `ws`, `wss`, `ftp`, `file`) gets an opaque host instead.
+
+What's left out:
+
+- Non-ASCII domains fail to parse. The spec turns them into ASCII with
+  Unicode's IDNA processing (UTS 46), large tables of its own.
+- `file:` URLs fail to parse, as nothing here reads files; their
+  states are mostly Windows drive-letter rules.
+- The parser's "state override", which only the setters on `location`
+  and `URL` objects use. Stage 6 adds it if they need it.
+- Validation errors aren't reported; they're the spec's notes for
+  authors, not failures.
+
+### Fetching a page
+
+`net/http.cpp` sends a `GET` over a socket, as RFC 9112 says, and
+follows redirects as Fetch does.
+
+- The host is looked up with `getaddrinfo`, and each address tried in
+  turn until one connects.
+- The request is `GET <path>?<query> HTTP/1.1`, never with the
+  fragment, and these headers:
+  - `Host`, the host and the port if it isn't the default.
+  - `Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8`,
+    Fetch's value for a document.
+  - `User-Agent: tinybrowser/0.1`. Fetch encourages browsers to start
+    it with `Mozilla/5.0 (` for old sites' sake; there are none here.
+  - `Connection: close`: one request per connection until keep-alive.
+- The reply is read as RFC 9112 says:
+  - Lines end in CRLF, or a bare LF, which it allows a recipient to
+    accept. A header line that starts with a space or tab continues
+    the one before (obsolete line folding), joined with a space.
+  - A `1xx` reply other than `101` is skipped, and the next one read.
+    `101` is an error, as nothing asked to switch protocols.
+  - Where the body ends, in RFC 9112's order: none for `204` and
+    `304`; chunked if `Transfer-Encoding`'s last coding is `chunked`,
+    and until the connection closes if it's anything else; then
+    `Content-Length`, which may be a list of the same number but is
+    otherwise an error if it's not a number; and until the connection
+    closes if there's neither.
+  - A chunked body's chunk extensions and trailer fields are read and
+    dropped.
+  - A body cut short by the connection closing is an error.
+- Redirects follow Fetch's "HTTP-redirect fetch": a `301`, `302`,
+  `303`, `307` or `308` with a `Location` is followed, that URL parsed
+  against the reply's own. It's an error if it doesn't parse, if it
+  isn't `http:` or `https:` (and `https:` then fails, as there's no
+  TLS), or if it's the 21st redirect. A `Location` with no fragment
+  keeps the request's. A redirect with no `Location` is the page.
+- No timeouts yet: a server that never answers hangs it.
+
+### Decoding
+
+The page's bytes become text as the Encoding spec decodes UTF-8, and
+nothing else:
+
+- A `charset` on the reply's `Content-Type` must be one of UTF-8's
+  labels (`utf-8`, `utf8`, `unicode-1-1-utf-8`, `unicode11utf8`,
+  `unicode20utf8`, `x-unicode20utf8`, any case, trimmed); any other is
+  refused.
+- A UTF-8 byte order mark is dropped; a UTF-16 one (`FE FF` or
+  `FF FE`) is refused.
+- Bytes that aren't valid UTF-8 become U+FFFD, as the spec's decoder
+  does, one for each maximal invalid sequence.
+- Without a `charset`, it's UTF-8. The HTML spec would look for a
+  `<meta charset>` first, then guess from the user's locale.
+- A `Content-Type` other than `text/html` is refused, and no
+  `Content-Type` is taken as `text/html`.
+
+Then the text is preprocessed for the tokeniser, as the HTML spec
+says: each CRLF, and each CR on its own, becomes an LF.
+
+### Tokenising
+
+`html/tokeniser.cpp` is the HTML spec's tokeniser, every one of its
+states (13.2.5.1 to 13.2.5.84), including processing instructions,
+which the spec has added. Each call to `next()` runs the state machine
+until a token comes out.
+
+- Tokens are a `std::variant` of DOCTYPE, start tag, end tag, comment,
+  character, processing instruction and end of file, with the fields
+  the spec gives each. A DOCTYPE's name and identifiers are
+  `std::optional`, as the spec tells missing apart from empty.
+- A duplicate attribute is dropped, as the spec says.
+- Character references use the spec's table of named references,
+  generated into `html/entities.inc` from the WHATWG's
+  `entities.json` by `html/make_entities.py`, and matched longest
+  first, so `&notin;` is `∉` and `&notit;` is `¬it;`.
+- Parse errors aren't reported; the tokeniser does what the spec says
+  to after each one, and carries on.
+- `<![CDATA[` is always a bogus comment, as nothing is foreign content
+  (SVG or MathML) until there's a tree.
+
+The tokeniser's state is also changed from outside, by tree
+construction, after some start tags: to RCDATA for `title` and
+`textarea`; to RAWTEXT for `style`, `xmp`, `iframe`, `noembed` and
+`noframes`; to script data for `script`; and to PLAINTEXT for
+`plaintext`. `noscript` stays in the data state, as tinybrowser runs no
+scripts until stage 6.
+
+### The page's text
+
+Until stage 2 builds the tree, `main.cpp` stands in for tree
+construction: it switches the tokeniser's state after those start
+tags, and prints the character tokens, except those in `script`,
+`style` and `title`. Each run of whitespace becomes one newline if it
+holds one, and one space if not, so the page's text keeps roughly the
+lines the HTML had.
