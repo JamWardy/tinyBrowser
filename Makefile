@@ -14,7 +14,7 @@ SRCS = main.cpp \
        dom/node.cpp \
        css/tokeniser.cpp css/parser.cpp css/selectors.cpp css/properties.cpp \
        css/cascade.cpp css/hints.cpp \
-       layout/box_tree.cpp layout/layout.cpp \
+       layout/box_tree.cpp layout/layout.cpp layout/flex.cpp \
        paint/paint.cpp
 MMSRCS = platform/text.mm platform/draw.mm platform/window.mm
 

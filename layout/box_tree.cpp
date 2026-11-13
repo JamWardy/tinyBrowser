@@ -48,11 +48,55 @@ public:
         add_decoration(*box->style, decorations);
         box->decorations = decorations;
 
+        if (box->style->display == Display::Flex || box->style->display == Display::InlineFlex) {
+            add_flex_items(element, *box, decorations, link);
+            return box;
+        }
         std::vector<FlowItem> flow;
         add_children(element, *box, decorations, link, flow);
         sort_flow(*box, std::move(flow));
         return box;
     }
+
+private:
+    // CSS Flexbox 1 section 4: each child element is a flex item, laid
+    // out as a block whatever its display; each run of text is wrapped
+    // in an anonymous item, unless it's only whitespace.
+    void add_flex_items(const dom::Element& element, BlockBox& box, const std::vector<Decoration>& decorations,
+                        const dom::Element* link) {
+        std::unique_ptr<BlockBox> text_item;
+        bool text_visible = false;
+        auto finish_text = [&] {
+            if (text_item && text_visible) box.children.push_back(std::move(text_item));
+            text_item.reset();
+            text_visible = false;
+        };
+        const css::ComputedStyle& parent_style = style_of(element);
+        for (const dom::Node* child : element.children()) {
+            if (child->type() == dom::Node::Type::Text) {
+                const auto& data = static_cast<const dom::Text*>(child)->data;
+                if (!text_item) {
+                    text_item = std::make_unique<BlockBox>();
+                    text_item->own_style = anonymous_style(parent_style);
+                    text_item->style = text_item->own_style.get();
+                    text_item->decorations = box.decorations;
+                }
+                for (char32_t c : data)
+                    if (c != ' ' && c != '\t' && c != '\n' && c != '\r' && c != '\f') text_visible = true;
+                text_item->inline_content.push_back(TextRun{data, &parent_style, link, box.decorations});
+                continue;
+            }
+            const dom::Element* e = child->as_element();
+            if (!e || style_of(*e).display == Display::None) continue;
+            finish_text();
+            const dom::Element* inner_link = link;
+            if ((e->is_html(U"a") || e->is_html(U"area")) && e->has_attribute(U"href")) inner_link = e;
+            box.children.push_back(block_for(*e, decorations, inner_link));
+        }
+        finish_text();
+    }
+
+public:
 
 private:
     const css::ComputedStyle& style_of(const dom::Element& e) { return *styles_.at(&e); }

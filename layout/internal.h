@@ -1,0 +1,67 @@
+#pragma once
+
+// What layout.cpp and flex.cpp share; not for the rest of tinybrowser.
+
+#include <optional>
+
+#include "layout/box.h"
+
+namespace layout::internal {
+
+// Collapsing margins add up as the largest positive one plus the most
+// negative one.
+struct CollapsedMargin {
+    double positive = 0, negative = 0;
+    void add(double m) {
+        if (m > 0) positive = std::max(positive, m);
+        else negative = std::min(negative, m);
+    }
+    void add(const CollapsedMargin& m) {
+        positive = std::max(positive, m.positive);
+        negative = std::min(negative, m.negative);
+    }
+    double value() const { return positive + negative; }
+};
+
+struct BlockResult {
+    CollapsedMargin top, bottom;
+    bool collapses_through = false;  // an empty block, its margins all one
+};
+
+// A border-box width or height decided by the caller, as flex layout
+// decides its items'.
+struct SizeOverride {
+    std::optional<double> width, height;
+};
+
+// Lays a block out, its children placed relative to its border box.
+BlockResult layout_block(BlockBox& box, double cb_width, std::optional<double> cb_height, bool new_context,
+                         const SizeOverride* size = nullptr);
+
+// Border-box widths: the narrowest without overflowing (min-content)
+// and the widest it would take (max-content). A width property counts
+// unless asked not to, as flex items' content-based minimums ask.
+struct Intrinsic {
+    double min, max;
+};
+Intrinsic intrinsic_widths(const BlockBox& box, bool use_width = true);
+
+// From the box's border box top, if it has a line anywhere.
+std::optional<double> first_baseline(const BlockBox& box);
+
+void set_edges(BlockBox& box, double cb_width);
+double resolve(const css::LengthPercentage& v, double basis);
+std::optional<double> resolve(const css::LengthPercentageAuto& v, std::optional<double> basis);
+std::optional<double> resolve(const css::MaxSize& v, std::optional<double> basis);
+
+inline bool is_flex_container(const BlockBox& box) {
+    return box.style->display == css::Display::Flex || box.style->display == css::Display::InlineFlex;
+}
+
+// Flex layout (flex.cpp): places the container's items relative to its
+// border box, and gives its content height.
+double layout_flex(BlockBox& container, double content_width, std::optional<double> content_height);
+// The container's content widths, without its own padding and border.
+Intrinsic flex_intrinsic_widths(const BlockBox& container);
+
+}  // namespace layout::internal

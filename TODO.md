@@ -101,7 +101,7 @@ Part 2, the box model:
 
 Part 3, flexbox:
 
-- [ ] Flex items, `order`, and the flex layout algorithm, in
+- [x] Flex items, `order`, and the flex layout algorithm, in
       `layout/flex.cpp`
 - [ ] Try it by hand: the shop's three pages against Chrome
 

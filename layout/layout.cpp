@@ -5,6 +5,7 @@
 // coordinates at the end.
 
 #include "layout/layout.h"
+#include "layout/internal.h"
 
 #include <algorithm>
 #include <cmath>
@@ -15,7 +16,7 @@
 
 namespace layout {
 
-namespace {
+namespace internal {
 
 using css::kBottom;
 using css::kLeft;
@@ -63,31 +64,6 @@ LineMetrics line_metrics(const css::ComputedStyle& s) {
     return {m.ascent + half_leading, m.descent + half_leading};
 }
 
-// Collapsing margins add up as the largest positive one plus the most
-// negative one.
-struct CollapsedMargin {
-    double positive = 0, negative = 0;
-    void add(double m) {
-        if (m > 0) positive = std::max(positive, m);
-        else negative = std::min(negative, m);
-    }
-    void add(const CollapsedMargin& m) {
-        positive = std::max(positive, m.positive);
-        negative = std::min(negative, m.negative);
-    }
-    double value() const { return positive + negative; }
-};
-
-struct BlockResult {
-    CollapsedMargin top, bottom;
-    bool collapses_through = false;  // an empty block, its margins all one
-};
-
-BlockResult layout_block(BlockBox& box, double cb_width, std::optional<double> cb_height, bool new_context);
-struct Intrinsic {
-    double min, max;
-};
-Intrinsic intrinsic_widths(const BlockBox& box);
 
 // ---- Inline content ------------------------------------------------------
 
@@ -587,6 +563,10 @@ ContentResult layout_contents(BlockBox& box, std::optional<double> content_heigh
     double width = box.content_width();
     double cx = box.border[kLeft] + box.padding[kLeft];
     double cy = box.border[kTop] + box.padding[kTop];
+    if (is_flex_container(box)) {
+        double height = layout_flex(box, width, content_height);
+        return {height, std::nullopt, std::nullopt, false};
+    }
     if (box.children.empty()) {
         std::vector<Atom> atoms = make_atoms(box.inline_content);
         double height = LineBuilder(box, width).place(atoms);
@@ -636,13 +616,21 @@ ContentResult layout_contents(BlockBox& box, std::optional<double> content_heigh
     return {y + pending.value(), through_top, std::nullopt, false};
 }
 
-BlockResult layout_block(BlockBox& box, double cb_width, std::optional<double> cb_height, bool new_context) {
+BlockResult layout_block(BlockBox& box, double cb_width, std::optional<double> cb_height, bool new_context,
+                         const SizeOverride* size) {
     const auto& s = *box.style;
     box.lines.clear();
     box.inline_pieces.clear();
     set_edges(box, cb_width);
 
-    if (new_context && (box.style->display == css::Display::InlineBlock || box.style->display == css::Display::InlineFlex) &&
+    if (size && size->width) {
+        // A flex item, its width given: margins are as specified, auto
+        // ones resolved by flex layout, not here.
+        double frame = box.border[kLeft] + box.padding[kLeft] + box.border[kRight] + box.padding[kRight];
+        solve_width(box, cb_width, std::max(0.0, *size->width - frame));
+        box.margin[kLeft] = resolve(s.margin[kLeft], cb_width).value_or(0);
+        box.margin[kRight] = resolve(s.margin[kRight], cb_width).value_or(0);
+    } else if (new_context && (box.style->display == css::Display::InlineBlock || box.style->display == css::Display::InlineFlex) &&
         std::holds_alternative<css::Auto>(s.width)) {
         // Shrink-to-fit (CSS 2.1 section 10.3.9).
         double frame = box.border[kLeft] + box.padding[kLeft] + box.border[kRight] + box.padding[kRight];
@@ -668,6 +656,7 @@ BlockResult layout_block(BlockBox& box, double cb_width, std::optional<double> c
     };
     std::optional<double> height = resolve(s.height, cb_height);
     if (height) height = content_of(*height);
+    if (size && size->height) height = std::max(0.0, *size->height - frame_v);
 
     bool context = establishes_context(box, new_context);
     bool top_joins = !context && frame_top == 0;
@@ -675,7 +664,8 @@ BlockResult layout_block(BlockBox& box, double cb_width, std::optional<double> c
     ContentResult content = layout_contents(box, height, top_joins, bottom_joins);
 
     double h = height ? *height : content.height;
-    if (auto max = resolve(s.max_height, cb_height); max && h > content_of(*max)) h = content_of(*max);
+    if (size && size->height) h = *height;
+    else if (auto max = resolve(s.max_height, cb_height); max && h > content_of(*max)) h = content_of(*max);
     if (auto min = resolve(s.min_height, cb_height); min && h < content_of(*min)) h = content_of(*min);
     box.height = h + frame_v;
 
@@ -708,12 +698,23 @@ BlockResult layout_block(BlockBox& box, double cb_width, std::optional<double> c
 
 // ---- Intrinsic widths --------------------------------------------------------
 
-Intrinsic intrinsic_widths(const BlockBox& box) {
+Intrinsic intrinsic_widths(const BlockBox& box, bool use_width) {
     const auto& s = *box.style;
+    if (is_flex_container(box)) {
+        Intrinsic content = flex_intrinsic_widths(box);
+        double frame = s.border_width[kLeft] + s.border_width[kRight];
+        for (int side : {kLeft, kRight})
+            if (auto* px = std::get_if<css::Px>(&s.padding[side])) frame += px->v;
+        if (auto* px = use_width ? std::get_if<css::Px>(&s.width) : nullptr; px) {
+            double w = s.box_sizing == css::BoxSizing::BorderBox ? px->v : px->v + frame;
+            return {w, w};
+        }
+        return {content.min + frame, content.max + frame};
+    }
     double frame = s.border_width[kLeft] + s.border_width[kRight];
     for (int side : {kLeft, kRight})
         if (auto* px = std::get_if<css::Px>(&s.padding[side])) frame += px->v;
-    if (auto* px = std::get_if<css::Px>(&s.width)) {
+    if (auto* px = use_width ? std::get_if<css::Px>(&s.width) : nullptr) {
         double w = s.box_sizing == css::BoxSizing::BorderBox ? px->v : px->v + frame;
         return {w, w};
     }
@@ -791,7 +792,9 @@ void to_page(BlockBox& box, double parent_x, double parent_y) {
     for (auto& child : box.children) to_page(*child, box.x, box.y);
 }
 
-}  // namespace
+}  // namespace internal
+
+using namespace internal;
 
 void layout_tree(BlockBox& root, double viewport_width, double viewport_height) {
     layout_block(root, viewport_width, viewport_height, true);
