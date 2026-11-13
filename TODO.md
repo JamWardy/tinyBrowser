@@ -58,7 +58,7 @@ As in `DESIGN.md`:
 - [x] The window, drawing and measuring text, in `platform/`, and the
       `Makefile`'s Objective-C++ and frameworks
 - [x] Scrolling, following links, going back, and the title
-- [ ] Try it by hand: the shop's three pages; resizing; scrolling a
+- [x] Try it by hand: the shop's three pages; resizing; scrolling a
       long page; a link and back; a page that won't load; misnested
       tags (`<b><i></b></i>`, `<p><div>`, `<a>` in `<a>`); a table
       with text misplaced in it; `<svg>` with `viewBox`; a `<pre>`;
@@ -79,14 +79,20 @@ As in `DESIGN.md`:
 - [ ] Grid layout
 - [ ] Try it by hand
 
-## Stage 5: forms
+## Stage 5: tables
+
+- [ ] Design it in `DESIGN.md`, after reading the spec for it
+- [ ] Table layout
+- [ ] Try it by hand
+
+## Stage 6: forms
 
 - [ ] Design it in `DESIGN.md`, after reading the specs for it
 - [ ] Inputs and buttons, focus and typing
 - [ ] Submitting
 - [ ] Try it by hand
 
-## Stage 6: JavaScript
+## Stage 7: JavaScript
 
 - [ ] Design it in `DESIGN.md`, after reading the specs for it
 - [ ] The engine's tokeniser and parser
@@ -99,21 +105,21 @@ As in `DESIGN.md`:
       the shop's pages use
 - [ ] Try it by hand
 
-## Stage 7: origins
+## Stage 8: origins
 
 - [ ] Design it in `DESIGN.md`, after reading the specs for it
 - [ ] Same-origin rules and CORS, with preflights
 - [ ] `localStorage`
 - [ ] Try it by hand
 
-## Stage 8: bytecode
+## Stage 9: bytecode
 
 - [ ] Design it in `DESIGN.md`, after reading V8's docs on Ignition
 - [ ] The bytecode compiler
 - [ ] The bytecode interpreter, in place of the tree-walking one
 - [ ] Try it by hand
 
-## Stage 9: processes
+## Stage 10: processes
 
 - [ ] Design it in `DESIGN.md`, after reading Chromium's docs on its
       process model

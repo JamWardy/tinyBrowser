@@ -35,7 +35,7 @@ in `TODO.md`.
 | HTTP | RFC 9112 (HTTP/1.1) and RFC 9110 (HTTP semantics) |
 | Bytes to text | WHATWG Encoding |
 | Parsing HTML, the DOM it builds | WHATWG HTML, "Parsing HTML documents"; WHATWG DOM |
-| Styles and layout | CSS 2.1; CSS Cascade 4; CSS Custom Properties 1; CSS Flexible Box Layout 1; CSS Grid Layout 1 |
+| Styles and layout | CSS 2.1; CSS Cascade 4; CSS Custom Properties 1; CSS Flexible Box Layout 1; CSS Grid Layout 1; CSS 2.1 section 17 (tables) |
 | JavaScript, with modules and regular expressions | ECMAScript (ECMA-262) |
 | The DOM's objects in JavaScript | Web IDL |
 | The event loop, scripts, `localStorage`, `location`, `history`, `atob` | WHATWG HTML |
@@ -139,20 +139,21 @@ Each one is designed here in full before it's built.
 3. **CSS:** parsing style sheets, selectors, the cascade, inheritance,
    custom properties, the box model, colours and fonts, and flexbox.
 4. **Grid:** CSS grid layout.
-5. **Forms:** inputs and buttons, focus, typing, and submitting.
-6. **JavaScript:** the engine, first as a tree-walking interpreter that
+5. **Tables:** table layout, as CSS 2.1 section 17 has it.
+6. **Forms:** inputs and buttons, focus, typing, and submitting.
+7. **JavaScript:** the engine, first as a tree-walking interpreter that
    runs the parsed program directly, with closures, objects,
    prototypes, classes, arrow functions, template strings, promises,
    `async`/`await`, modules, and regular expressions on a backtracking
    matcher, as V8's Irregexp is one; then the DOM bindings, the event
    loop, and the browser's objects the shop's pages use, such as
    `location`, `history`, `URLSearchParams` and `atob`.
-7. **Origins:** same-origin rules, CORS with preflights, and
+8. **Origins:** same-origin rules, CORS with preflights, and
    `localStorage`.
-8. **Bytecode:** the engine compiles each function to bytecode and
+9. **Bytecode:** the engine compiles each function to bytecode and
    runs that, as V8's Ignition does: a register machine with an
    accumulator.
-9. **Processes:** the browser process and the renderer process, as
+10. **Processes:** the browser process and the renderer process, as
    above.
 
 ## Stage 1: fetch and show text
@@ -165,7 +166,8 @@ tinybrowser/tinybrowser http://localhost:8080/
 ```
 
 It takes one URL, prints the page's text to standard output, and
-exits. (Stage 2 shows the page in a window instead.) A URL that doesn't parse, one that isn't `http:`, or a network
+exits. (Stage 2 shows the page in a window instead.) A URL that
+doesn't parse, one that isn't `http:`, or a network
 error is reported on standard error, with exit status 1. A reply such
 as a `404` is still a page, and its text is printed, as a browser
 shows a server's error page.
@@ -192,7 +194,7 @@ What's left out:
 - `file:` URLs fail to parse, as nothing here reads files; their
   states are mostly Windows drive-letter rules.
 - The parser's "state override", which only the setters on `location`
-  and `URL` objects use. Stage 6 adds it if they need it.
+  and `URL` objects use. Stage 7 adds it if they need it.
 - Validation errors aren't reported; they're the spec's notes for
   authors, not failures.
 
@@ -281,7 +283,7 @@ construction, after some start tags: to RCDATA for `title` and
 `textarea`; to RAWTEXT for `style`, `xmp`, `iframe`, `noembed` and
 `noframes`; to script data for `script`; and to PLAINTEXT for
 `plaintext`. `noscript` stays in the data state, as tinybrowser runs no
-scripts until stage 6.
+scripts until stage 7.
 
 ### The page's text
 
@@ -321,7 +323,7 @@ attributes; an attribute may have a namespace and prefix too, as
   document, as in Blink, where the garbage collector frees them.
 - Strings are code points (`std::u32string`), as everywhere else here.
   The DOM's are UTF-16; that matters once scripts can see them, in
-  stage 6.
+  stage 7.
 
 ### Tree construction
 
@@ -341,14 +343,14 @@ What's left out, all of it for features tinybrowser doesn't have yet:
 - Scripting: scripts don't run, so parsing never pauses for one, and
   the parser runs with scripting disabled, which makes `noscript`'s
   contents show.
-- Fragment parsing (`innerHTML`), until stage 6.
+- Fragment parsing (`innerHTML`), until stage 7.
 - The parts that serve features from later in the spec's list: the
   Sanitizer API, custom elements, declarative shadow roots, and
   `template` patching (`<template for>`).
 - Changing the encoding on a `<meta charset>`, as only UTF-8 is read.
 - Copying the chosen `<option>` into a `<selectedcontent>`, which the
   option element does as it's inserted, not the parser; that's for
-  stage 5.
+  stage 6.
 - Quirks mode is worked out from the DOCTYPE and kept on the
   document, but nothing uses it until there's CSS, except the one rule
   in tree construction that needs it (`<table>` closing a `<p>`).
@@ -371,10 +373,10 @@ style sheet gives:
   `dir`, `dd`, `dl`, `dt`, `menu`, `ol`, `ul`, `li`, `fieldset`,
   `details` and `summary`. `li` is `list-item` in the spec; it has no
   marker until CSS.
-- Tables: `table` and its parts are blocks for now, so a table's cells
-  stack down the page. No stage lays out tables yet.
+- Tables: `table` and its parts are blocks until stage 5 lays tables
+  out, so for now a table's cells stack down the page.
 - Everything else, `button` and `input` included, is inline. Form
-  controls are drawn as controls in stage 5.
+  controls are drawn as controls in stage 6.
 - SVG and MathML elements are inline too, and any text in them shows,
   as nothing draws SVG or MathML.
 - `pre`, `listing`, `plaintext` and `xmp` keep their whitespace and
