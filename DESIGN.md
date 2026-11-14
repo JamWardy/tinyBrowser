@@ -35,7 +35,7 @@ in `TODO.md`.
 | HTTP | RFC 9112 (HTTP/1.1) and RFC 9110 (HTTP semantics) |
 | Bytes to text | WHATWG Encoding |
 | Parsing HTML, the DOM it builds | WHATWG HTML, "Parsing HTML documents"; WHATWG DOM |
-| Styles and layout | CSS 2.1; CSS Cascade 4; CSS Custom Properties 1; CSS Flexible Box Layout 1; CSS Grid Layout 1; CSS 2.1 section 17 (tables) |
+| Styles and layout | CSS 2.1; CSS Cascade 4; CSS Custom Properties 1; CSS Flexible Box Layout 1; CSS Grid Layout 1; CSS Tables 3 |
 | JavaScript, with modules and regular expressions | ECMAScript (ECMA-262) |
 | The DOM's objects in JavaScript | Web IDL |
 | The event loop, scripts, `localStorage`, `location`, `history`, `atob` | WHATWG HTML |
@@ -140,7 +140,7 @@ Each one is designed here in full before it's built.
    custom properties, the box model, colours and fonts, and flexbox.
    Designed in full below.
 4. **Grid:** CSS grid layout. Designed in full below.
-5. **Tables:** table layout, as CSS 2.1 section 17 has it.
+5. **Tables:** table layout. Designed in full below.
 6. **Forms:** inputs and buttons, focus, typing, and submitting.
 7. **JavaScript:** the engine, first as a tree-walking interpreter that
    runs the parsed program directly, with closures, objects,
@@ -538,8 +538,8 @@ and its shorthands:
 
 - Display and the box model: `display` (`none`, `block`, `inline`,
   `inline-block`, `list-item`, `flex`, `inline-flex`, `flow-root`;
-  `grid` and `inline-grid` from stage 4; the table values are
-  `block` until stage 5);
+  `grid` and `inline-grid` from stage 4; the table values from stage
+  5);
   `margin`, `padding`, `border` (widths, styles and colours, with
   every shorthand), `border-radius`, `width`, `height`, the `min-` and
   `max-` sizes, and `box-sizing`.
@@ -706,3 +706,125 @@ A grid container's `auto` height is its rows' sum (section 5.2); its
 min-content and max-content widths are its columns' sums when sized
 under those constraints, for shrink-to-fit and flex items. Its first
 baseline is its first row's, from the first item there with one.
+
+## Stage 5: tables
+
+CSS Tables Level 3's algorithms, in `layout/table.cpp`, with its names.
+It's an Editor's Draft marked "not ready for implementation", but it's
+the only full definition: CSS 2.1 leaves automatic table layout to the
+browser (section 17.5.2.2 is non-normative), and Tables 3 says in
+places that it changes CSS 2.1 to match what browsers do. Which slots
+each cell covers is the HTML spec's "forming a table" algorithm
+(section 4.9.12.1), which Tables 3 uses. `visibility: collapse` waits
+for `visibility`.
+
+### Properties and defaults
+
+- `display`'s table values, which stage 3 made blocks, now make table
+  boxes.
+- `table-layout` (`auto` or `fixed`), `border-collapse` (`separate` or
+  `collapse`), `border-spacing` (one or two lengths), `caption-side`
+  (`top` or `bottom`) and `empty-cells` (`show` or `hide`), with their
+  initial values and inheritance as Tables 3 gives them.
+- `vertical-align` on table cells: `baseline`, `top`, `middle` and
+  `bottom` (any other value is `baseline` there, as Tables 3 says).
+  It doesn't yet apply to inline boxes.
+- The default style sheet gets the HTML spec's table rules (section
+  15.3.8): `border-spacing: 2px`, `border-collapse: separate`, cells'
+  1px padding, `th` bold and centred, captions centred, and rows and
+  row groups `vertical-align: middle` and inherited from there.
+  The spec centres a `th` only where its parent's `text-align` is the
+  initial value; here `th` is simply `text-align: center`.
+- Presentational hints, from the same section: `cellspacing` and
+  `cellpadding` on `table`; `width` and `height` on `table`, `col`,
+  row groups, `tr`, `td` and `th`; `align` and `valign` on row groups,
+  rows and cells; `nowrap` on cells; `bgcolor` on all of them;
+  `bordercolor` on `table`; `align=bottom` on `caption`; and
+  `align=center` on `table` (`left` and `right` float it, which waits
+  for floats). `background` attributes wait for background images.
+
+### Boxes
+
+As Tables 3 section 2.2 fixes them up:
+
+1. Irrelevant boxes go: whatever's inside a column, anything but
+   columns in a column group, and whitespace-only text between table
+   parts or at the start or end of one.
+2. Missing children get anonymous wrappers: rows around a table's or
+   row group's stray children, cells around a row's.
+3. Missing parents too: rows around stray cells, and tables (or
+   inline tables, inside inline content) around stray rows, row
+   groups, columns and captions.
+4. Each table gets a table wrapper box, a block (or an inline-block for
+   `inline-table`), holding its captions and its table grid box. The
+   table's margins go on the wrapper, as section 3.6.1 says.
+
+Anonymous boxes made here take no styling but inherited values.
+
+### Layout
+
+In section 3.2's order:
+
+1. The grid: the HTML forming-a-table algorithm over the rows, row
+   groups (the first `thead` first, the first `tfoot` last), columns
+   and cells, with `colspan`, `rowspan` (`rowspan=0` reaching the end
+   of its row group) and `span`; boxes from other elements act like
+   their HTML equivalent without attributes. Then track merging (rows
+   only in fixed mode), then anonymous cells fill empty slots.
+2. Column measures (section 3.8): each column's min-content and
+   max-content widths and intrinsic percentage, from cells of span 1,
+   then of growing spans, and from columns and column groups;
+   constrainedness; in fixed mode, only the first row, by their
+   widths.
+3. The table's width (3.9.1): from its `width`, or the columns' sum up
+   to the containing block's width for `auto`, at least GRIDMIN and the
+   captions' widths; then distributed (3.9.3) through the four sizing
+   guesses, or past them by the excess width rules, or by fixed mode's
+   simpler rules.
+4. Heights (3.10): each row laid out once with its cells at their
+   columns' widths, its height from its cells' heights and baselines;
+   spanning cells' heights shared over their rows as column measures
+   share widths; then a definite table height distributed over the
+   rows as 3.10.5 says.
+5. Cells aligned in their rows by `vertical-align`, and given extra
+   padding to fill the rows they span; then everything positioned
+   (3.11), captions above or below the grid.
+
+A table's baseline is its first row's.
+
+Where tinybrowser does less than Tables 3 says:
+
+- Empty slots get no anonymous cells (section 3.4). Such a cell would
+  draw nothing and have no border, so leaving the slot empty looks the
+  same.
+- Cells spanning several rows share what they need over those rows by
+  the rows' heights so far, not through 3.8.3's full formulas, which
+  Tables 3 itself says still need importing for heights.
+- Percentage heights inside cells aren't resolved in a second pass
+  (3.10.6); they stay auto.
+- On the table's edges, cells' borders are harmonised with the table's
+  before borders are halved, so the table's border can win an edge.
+
+### Borders
+
+- Separated (3.5.2): `border-spacing` between cells and around the
+  edge, and with `empty-cells: hide`, no border or background on a
+  cell with nothing in it.
+- Collapsed (3.7): for each cell's right and bottom border, the borders
+  it meets are harmonised by section 3.7.1.3's specificity (`hidden`
+  first, then the widest, then by style: double, solid, dashed,
+  dotted, ridge, outset, groove, inset, none), the rows, columns and
+  their groups along that edge taking part too; each cell's border is
+  half the winning width, drawn at the full width centred on the edge
+  (5.3.3.1); the table's own border is half the widest of its edge
+  cells' and isn't drawn. The table's padding, its `border-spacing`
+  and all `border-radius` are ignored. `inset` draws as `ridge` and
+  `outset` as `groove`, here both solid.
+
+### Paint
+
+The table's background and border are drawn around the grid, not the
+captions (5.3.1). Each cell draws, beneath its own background, those
+of its column group, column, row group and row, each placed as if it
+were the whole group's (5.3.2); anonymous cells from the fixup draw no
+background. Cells paint in document order.

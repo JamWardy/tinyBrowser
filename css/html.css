@@ -74,9 +74,9 @@ dir, menu, ul { list-style-type: disc; }
   list-style-type: square;
 }
 
-/* 15.3.8 Tables: blocks until stage 5 lays them out. */
-table { display: table; box-sizing: border-box; }
-caption { display: table-caption; text-align: center; }
+/* 15.3.8 Tables */
+table { display: table; }
+caption { display: table-caption; }
 colgroup { display: table-column-group; }
 col { display: table-column; }
 thead { display: table-header-group; }
@@ -84,8 +84,20 @@ tbody { display: table-row-group; }
 tfoot { display: table-footer-group; }
 tr { display: table-row; }
 td, th { display: table-cell; }
+table {
+  box-sizing: border-box;
+  border-spacing: 2px;
+  border-collapse: separate;
+}
 td, th { padding: 1px; }
 th { font-weight: bold; }
+/* The spec centres a th only where its parent's text-align is the
+   initial value; this centres every th. */
+th { text-align: center; }
+caption { text-align: center; }
+thead, tbody, tfoot, table > tr { vertical-align: middle; }
+tr, td, th { vertical-align: inherit; }
+thead, tbody, tfoot, tr { border-color: inherit; }
 
 /* 15.3.11 The hr element */
 hr {

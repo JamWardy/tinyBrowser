@@ -431,17 +431,21 @@ std::vector<Property> build_table() {
                            U"table-column-group", U"table-column", U"table-caption"}),
                  [](const Specified& v, ComputedStyle& s, const ComputeContext&) {
                      auto k = keyword_of(v);
-                     // Grid and tables are blocks until stages 4 and 5.
-                     if (k == U"none") s.display = Display::None;
-                     else if (k == U"inline") s.display = Display::Inline;
-                     else if (k == U"inline-block" || k == U"inline-table") s.display = Display::InlineBlock;
-                     else if (k == U"grid") s.display = Display::Grid;
-                     else if (k == U"inline-grid") s.display = Display::InlineGrid;
-                     else if (k == U"list-item") s.display = Display::ListItem;
-                     else if (k == U"flex") s.display = Display::Flex;
-                     else if (k == U"inline-flex") s.display = Display::InlineFlex;
-                     else if (k == U"flow-root") s.display = Display::FlowRoot;
-                     else s.display = Display::Block;
+                     static const std::pair<std::u32string_view, Display> displays[] = {
+                         {U"none", Display::None}, {U"inline", Display::Inline},
+                         {U"inline-block", Display::InlineBlock}, {U"list-item", Display::ListItem},
+                         {U"flex", Display::Flex}, {U"inline-flex", Display::InlineFlex},
+                         {U"grid", Display::Grid}, {U"inline-grid", Display::InlineGrid},
+                         {U"flow-root", Display::FlowRoot}, {U"table", Display::Table},
+                         {U"inline-table", Display::InlineTable}, {U"table-row-group", Display::TableRowGroup},
+                         {U"table-header-group", Display::TableHeaderGroup},
+                         {U"table-footer-group", Display::TableFooterGroup}, {U"table-row", Display::TableRow},
+                         {U"table-cell", Display::TableCell}, {U"table-column-group", Display::TableColumnGroup},
+                         {U"table-column", Display::TableColumn}, {U"table-caption", Display::TableCaption},
+                     };
+                     s.display = Display::Block;
+                     for (auto [name, d] : displays)
+                         if (k == name) s.display = d;
                  },
                  [](ComputedStyle& s, const ComputedStyle& p) { s.display = p.display; }});
 
@@ -777,6 +781,76 @@ std::vector<Property> build_table() {
     align(U"justify-self", U"auto", &ComputedStyle::justify_self,
           {U"auto", U"normal", U"stretch", U"baseline", U"center", U"start", U"end", U"self-start", U"self-end",
            U"flex-start", U"flex-end", U"left", U"right"});
+
+    // Tables (CSS Tables 3 section 3.5, 5.2).
+    auto keyword_property = [&](std::u32string name, bool inherited, std::u32string initial,
+                                std::initializer_list<std::u32string_view> words,
+                                std::function<void(ComputedStyle&, const std::u32string&)> set, Copy copy) {
+        t.push_back({name, inherited, initial, keywords(words),
+                     [set](const Specified& v, ComputedStyle& s, const ComputeContext&) { set(s, keyword_of(v)); },
+                     copy});
+    };
+    keyword_property(U"table-layout", false, U"auto", {U"auto", U"fixed"},
+                     [](ComputedStyle& s, const std::u32string& k) {
+                         s.table_layout = k == U"fixed" ? TableLayout::Fixed : TableLayout::Auto;
+                     },
+                     [](ComputedStyle& s, const ComputedStyle& p) { s.table_layout = p.table_layout; });
+    keyword_property(U"border-collapse", true, U"separate", {U"separate", U"collapse"},
+                     [](ComputedStyle& s, const std::u32string& k) {
+                         s.border_collapse = k == U"collapse" ? BorderCollapse::Collapse : BorderCollapse::Separate;
+                     },
+                     [](ComputedStyle& s, const ComputedStyle& p) { s.border_collapse = p.border_collapse; });
+    keyword_property(U"caption-side", true, U"top", {U"top", U"bottom"},
+                     [](ComputedStyle& s, const std::u32string& k) {
+                         s.caption_side = k == U"bottom" ? CaptionSide::Bottom : CaptionSide::Top;
+                     },
+                     [](ComputedStyle& s, const ComputedStyle& p) { s.caption_side = p.caption_side; });
+    keyword_property(U"empty-cells", true, U"show", {U"show", U"hide"},
+                     [](ComputedStyle& s, const std::u32string& k) {
+                         s.empty_cells = k == U"hide" ? EmptyCells::Hide : EmptyCells::Show;
+                     },
+                     [](ComputedStyle& s, const ComputedStyle& p) { s.empty_cells = p.empty_cells; });
+    // One or two lengths, horizontal then vertical, kept as a Raw pair.
+    t.push_back({U"border-spacing", true, U"0",
+                 [](Cursor& c) -> std::optional<Specified> {
+                     V values = c.rest();
+                     Cursor inner(values);
+                     int count = 0;
+                     while (!inner.at_end()) {
+                         auto v = length_percentage(inner);
+                         if (!v || std::holds_alternative<Percentage>(*v) || ++count > 2) return std::nullopt;
+                     }
+                     if (count == 0) return std::nullopt;
+                     return Raw{values};
+                 },
+                 [](const Specified& v, ComputedStyle& s, const ComputeContext& c) {
+                     const V& values = std::get<Raw>(v).values;
+                     Cursor inner(values);
+                     std::vector<double> px;
+                     while (auto l = length_percentage(inner)) px.push_back(to_px(std::get<Length>(*l), s.font_size, c));
+                     s.border_spacing_horizontal = px[0];
+                     s.border_spacing_vertical = px.size() > 1 ? px[1] : px[0];
+                 },
+                 [](ComputedStyle& s, const ComputedStyle& p) {
+                     s.border_spacing_horizontal = p.border_spacing_horizontal;
+                     s.border_spacing_vertical = p.border_spacing_vertical;
+                 }});
+    // vertical-align's whole grammar, so no value is dropped; only what
+    // cells use is kept.
+    t.push_back({U"vertical-align", false, U"baseline",
+                 [](Cursor& c) -> std::optional<Specified> {
+                     if (auto k = keywords({U"baseline", U"sub", U"super", U"text-top", U"text-bottom", U"middle",
+                                            U"top", U"bottom"})(c))
+                         return k;
+                     if (length_percentage(c, true)) return Keyword{U"baseline"};
+                     return std::nullopt;
+                 },
+                 [](const Specified& v, ComputedStyle& s, const ComputeContext&) {
+                     auto k = keyword_of(v);
+                     s.vertical_align = k == U"top" ? VerticalAlign::Top : k == U"middle" ? VerticalAlign::Middle
+                                      : k == U"bottom" ? VerticalAlign::Bottom : VerticalAlign::Baseline;
+                 },
+                 [](ComputedStyle& s, const ComputedStyle& p) { s.vertical_align = p.vertical_align; }});
 
     // The grid properties, kept as tokens until computing (see Raw).
     auto grid = [&](std::u32string name, std::u32string initial,

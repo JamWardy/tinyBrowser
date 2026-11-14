@@ -123,22 +123,63 @@ std::vector<Declaration> presentational_hints(const dom::Element& e) {
                 if (auto c = legacy_colour(*v)) hints.push_back(declaration(U"color", *c));
     }
 
+    bool table_part = n == U"thead" || n == U"tbody" || n == U"tfoot" || n == U"tr" || n == U"td" || n == U"th";
     if (auto v = attr(U"align")) {
         std::u32string a = lowered(*v);
         bool heading = n.size() == 2 && n[0] == 'h' && n[1] >= '1' && n[1] <= '6';
-        if (n == U"div" && (a == U"center" || a == U"middle"))
+        if ((n == U"div" || table_part) && (a == U"center" || a == U"middle"))
             hints.push_back(declaration(U"text-align", U"center"));
-        else if ((n == U"div" || n == U"p" || heading) &&
+        else if ((n == U"div" || n == U"p" || heading || table_part) &&
                  (a == U"left" || a == U"right" || a == U"center" || a == U"justify"))
             hints.push_back(declaration(U"text-align", a));
+        else if (table_part && a == U"absmiddle")
+            hints.push_back(declaration(U"text-align", U"center"));
+        // align=left and right on a table float it, which waits for floats.
+        if (n == U"table" && a == U"center") {
+            hints.push_back(declaration(U"margin-left", U"auto"));
+            hints.push_back(declaration(U"margin-right", U"auto"));
+        }
+        if (n == U"caption" && a == U"bottom") hints.push_back(declaration(U"caption-side", U"bottom"));
+    }
+    if (auto v = attr(U"valign"); v && table_part) {
+        std::u32string a = lowered(*v);
+        if (a == U"top" || a == U"middle" || a == U"bottom" || a == U"baseline")
+            hints.push_back(declaration(U"vertical-align", a));
+    }
+    if (e.has_attribute(U"nowrap") && (n == U"td" || n == U"th"))
+        hints.push_back(declaration(U"white-space", U"nowrap"));
+    if (auto v = attr(U"bgcolor"); v && (table_part || n == U"table"))
+        if (auto c = legacy_colour(*v)) hints.push_back(declaration(U"background-color", *c));
+
+    // Widths and heights, as section 15.3.8 maps each: some as dimension
+    // properties ignoring zero, the rest as plain dimension properties.
+    auto size_hint = [&](std::u32string_view attribute, std::u32string_view property, bool ignore_zero) {
+        if (auto v = attr(attribute))
+            if (auto d = dimension(*v, ignore_zero)) hints.push_back(declaration(std::u32string(property), *d));
+    };
+    if (n == U"table") {
+        size_hint(U"width", U"width", true);
+        size_hint(U"height", U"height", false);
+        if (auto v = attr(U"cellspacing"))
+            if (auto i = non_negative_integer(*v)) hints.push_back(declaration(U"border-spacing", number_text(*i) + U"px"));
+        if (auto v = attr(U"bordercolor"))
+            if (auto c = legacy_colour(*v)) hints.push_back(declaration(U"border-color", *c));
+    } else if (n == U"td" || n == U"th") {
+        size_hint(U"width", U"width", true);
+        size_hint(U"height", U"height", true);
+        // The table's cellpadding is each of its cells' padding.
+        if (const dom::Element* table = enclosing_table(e))
+            if (auto v = table->attribute(U"cellpadding"))
+                if (auto i = non_negative_integer(*v)) hints.push_back(declaration(U"padding", number_text(*i) + U"px"));
+    } else if (n == U"col") {
+        size_hint(U"width", U"width", false);
+    } else if (table_part) {
+        size_hint(U"height", U"height", false);
+    } else if (n == U"img") {
+        size_hint(U"width", U"width", false);
+        size_hint(U"height", U"height", false);
     }
 
-    if (n == U"table" || n == U"td" || n == U"th" || n == U"img") {
-        if (auto v = attr(U"width"))
-            if (auto d = dimension(*v, n != U"img")) hints.push_back(declaration(U"width", *d));
-        if (auto v = attr(U"height"))
-            if (auto d = dimension(*v, n != U"img")) hints.push_back(declaration(U"height", *d));
-    }
     // A table's border attribute is its border width, 1px if it doesn't
     // parse; a non-zero one makes the table's border outset and its
     // cells' 1px inset. (The spec puts those styles in its default

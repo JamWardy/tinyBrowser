@@ -32,6 +32,8 @@ struct BlockResult {
 // decides its items'.
 struct SizeOverride {
     std::optional<double> width, height;
+    // The height property ignored, as a table cell's first pass is.
+    bool ignore_height = false;
 };
 
 // Lays a block out, its children placed relative to its border box.
@@ -50,6 +52,9 @@ Intrinsic intrinsic_widths(const BlockBox& box, bool use_width = true);
 std::optional<double> first_baseline(const BlockBox& box);
 
 void set_edges(BlockBox& box, double cb_width);
+// CSS 2.1 section 10.3.3's widths and margins; with a content width
+// given, only the margins are solved.
+void solve_width(BlockBox& box, double cb_width, std::optional<double> forced_width);
 double resolve(const css::LengthPercentage& v, double basis);
 std::optional<double> resolve(const css::LengthPercentageAuto& v, std::optional<double> basis);
 std::optional<double> resolve(const css::MaxSize& v, std::optional<double> basis);
@@ -72,6 +77,13 @@ inline bool is_atomic_inline(const BlockBox& box) {
 double layout_flex(BlockBox& container, double content_width, std::optional<double> content_height);
 // The container's content widths, without its own padding and border.
 Intrinsic flex_intrinsic_widths(const BlockBox& container);
+
+// Table layout (table.cpp): lays out a table wrapper box and all in it,
+// giving its size and margins.
+BlockResult layout_table(BlockBox& wrapper, double cb_width, std::optional<double> cb_height,
+                         const SizeOverride* size);
+// A table wrapper box's border-box widths.
+Intrinsic table_intrinsic_widths(const BlockBox& wrapper);
 
 // Grid layout (grid.cpp), likewise.
 double layout_grid(BlockBox& container, double content_width, std::optional<double> content_height);

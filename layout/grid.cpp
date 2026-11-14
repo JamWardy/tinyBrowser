@@ -1083,7 +1083,7 @@ private:
                 }
             }
         }
-        c_.grid_baseline = first_row_baseline;
+        c_.own_baseline = first_row_baseline;
     }
 
     BlockBox& c_;
@@ -1096,7 +1096,7 @@ private:
 }  // namespace
 
 double layout_grid(BlockBox& container, double content_width, std::optional<double> content_height) {
-    container.grid_baseline.reset();
+    container.own_baseline.reset();
     return Grid(container, content_width, content_height).layout();
 }
 

@@ -112,9 +112,34 @@ struct BlockBox {
     std::vector<Line> lines;
     std::vector<InlinePiece> inline_pieces;  // on its lines
     std::optional<Marker> marker;
-    // A grid container's first baseline, from its border box's top: its
-    // first row's, which needn't be its first child's.
-    std::optional<double> grid_baseline;
+    // A first baseline, from the border box's top, where it isn't its
+    // first child's: a grid's first row's, or a table's first row's
+    // rather than its caption's.
+    std::optional<double> own_baseline;
+
+    // What the box is in a table, for the boxes CSS Tables 3 makes.
+    enum class TableRole { None, Wrapper, Table, RowGroup, Row, Cell, ColumnGroup, Column, Caption };
+    TableRole table_role = TableRole::None;
+    // A table grid box's columns and column groups, which aren't in the
+    // flow of its rows.
+    std::vector<std::unique_ptr<BlockBox>> table_columns;
+
+    // What painting a table cell needs, set by table layout: the
+    // backgrounds of its column group, column, row group and row, drawn
+    // beneath its own (CSS Tables 3 section 5.3.2); whether it's hidden
+    // as empty; and, in collapsed-borders mode, which of its sides are
+    // on the table's edge, where its border is drawn at twice its used
+    // width (section 5.3.3.1).
+    struct CellPaint {
+        std::vector<css::Rgba> layers;
+        bool hidden_empty = false;
+        bool collapsed = false;
+        std::array<bool, 4> table_edge{};
+    };
+    std::optional<CellPaint> cell_paint;
+    // The style table layout started from, where collapsing borders
+    // changes a cell's or a table's, so laying out again starts afresh.
+    std::unique_ptr<css::ComputedStyle> table_saved_style;
 
     bool is_anonymous() const { return element == nullptr; }
     double content_width() const {

@@ -31,7 +31,11 @@ using LengthPercentage = std::variant<Px, Percent>;
 using LengthPercentageAuto = std::variant<Px, Percent, Auto>;
 using MaxSize = std::variant<Px, Percent, None>;
 
-enum class Display { None, Block, Inline, InlineBlock, ListItem, Flex, InlineFlex, Grid, InlineGrid, FlowRoot };
+enum class Display {
+    None, Block, Inline, InlineBlock, ListItem, Flex, InlineFlex, Grid, InlineGrid, FlowRoot,
+    Table, InlineTable, TableRowGroup, TableHeaderGroup, TableFooterGroup, TableRow, TableCell,
+    TableColumnGroup, TableColumn, TableCaption,
+};
 enum class BorderStyle { None, Hidden, Solid, Dashed, Dotted, Double, Groove, Ridge, Inset, Outset };
 enum class BoxSizing { ContentBox, BorderBox };
 enum class TextAlign { Start, End, Left, Right, Center, Justify };
@@ -59,6 +63,15 @@ struct FontFamily {
 };
 
 enum TextDecorationLine : unsigned { kUnderline = 1, kOverline = 2, kLineThrough = 4 };
+
+// ---- Tables (CSS Tables 3) ----
+enum class TableLayout { Auto, Fixed };
+enum class BorderCollapse { Separate, Collapse };
+enum class CaptionSide { Top, Bottom };
+enum class EmptyCells { Show, Hide };
+// vertical-align as table cells use it; its other values are baseline
+// there.
+enum class VerticalAlign { Baseline, Top, Middle, Bottom };
 
 // ---- Grid (CSS Grid Layout 1) ----
 
@@ -184,6 +197,13 @@ struct ComputedStyle {
     // for anything but old align attributes.
     Alignment justify_items = Alignment::Normal;
     Alignment justify_self = Alignment::Auto;
+
+    TableLayout table_layout = TableLayout::Auto;
+    BorderCollapse border_collapse = BorderCollapse::Separate;
+    double border_spacing_horizontal = 0, border_spacing_vertical = 0;
+    CaptionSide caption_side = CaptionSide::Top;
+    EmptyCells empty_cells = EmptyCells::Show;
+    VerticalAlign vertical_align = VerticalAlign::Baseline;
 
     // Custom properties, by name, as their tokens.
     std::map<std::u32string, std::vector<ComponentValue>> custom;

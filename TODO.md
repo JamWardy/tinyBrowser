@@ -121,9 +121,21 @@ As in `DESIGN.md`:
 
 ## Stage 5: tables
 
-- [ ] Design it in `DESIGN.md`, after reading the spec for it
-- [ ] Table layout
-- [ ] Try it by hand
+As in `DESIGN.md`:
+
+- [x] Design it in `DESIGN.md`, after reading the specs for it
+- [x] The table properties, `vertical-align` for cells, the default
+      style sheet's table rules, and the table presentational hints
+- [x] Table boxes and fixup, with the table wrapper box
+- [x] The grid, from the HTML forming-a-table algorithm, track merging
+      and missing cells, in `layout/table.cpp`
+- [x] Column measures and width distribution, auto and fixed
+- [x] Row heights, spanning cells, height distribution, cell
+      alignment, captions and positions
+- [x] Separated and collapsed borders
+- [x] Painting: the table's area and the cell background layers
+- [ ] Try it by hand: tables with spans, captions, both border models,
+      fixed layout, percentages and `vertical-align`, against Chrome
 
 ## Stage 6: forms
 

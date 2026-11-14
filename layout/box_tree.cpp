@@ -36,6 +36,27 @@ std::unique_ptr<css::ComputedStyle> anonymous_style(const css::ComputedStyle& pa
 }
 
 using FlowItem = std::variant<std::unique_ptr<BlockBox>, InlineItem>;
+using Nodes = std::vector<const dom::Node*>;
+using Role = BlockBox::TableRole;
+
+bool is_whitespace_only(const dom::Node* node) {
+    if (node->type() != dom::Node::Type::Text) return false;
+    for (char32_t c : static_cast<const dom::Text*>(node)->data)
+        if (c != ' ' && c != '\t' && c != '\n' && c != '\r' && c != '\f') return false;
+    return true;
+}
+
+// A proper table child (CSS Tables 3 section 2.1.1): what a table holds
+// directly, besides rows of cells.
+bool is_proper_table_child(Display d) {
+    return d == Display::TableRowGroup || d == Display::TableHeaderGroup || d == Display::TableFooterGroup ||
+           d == Display::TableRow || d == Display::TableColumnGroup || d == Display::TableColumn ||
+           d == Display::TableCaption;
+}
+
+bool is_row_group(Display d) {
+    return d == Display::TableRowGroup || d == Display::TableHeaderGroup || d == Display::TableFooterGroup;
+}
 
 class Builder {
 public:
@@ -50,6 +71,10 @@ public:
         box->decorations = decorations;
 
         Display d = box->style->display;
+        if (d == Display::Table || d == Display::InlineTable) {
+            Nodes children(element.children().begin(), element.children().end());
+            return make_table(&element, *box->style, children, decorations, link, d == Display::InlineTable);
+        }
         if (d == Display::Flex || d == Display::InlineFlex || d == Display::Grid || d == Display::InlineGrid) {
             add_container_items(element, *box, decorations, link);
             return box;
@@ -99,9 +124,6 @@ private:
         finish_text();
     }
 
-public:
-
-private:
     const css::ComputedStyle& style_of(const dom::Element& e) { return *styles_.at(&e); }
 
     static void add_decoration(const css::ComputedStyle& s, std::vector<Decoration>& decorations) {
@@ -152,9 +174,40 @@ private:
 
     void add_children(const dom::Element& parent, BlockBox& owner, const std::vector<Decoration>& decorations,
                       const dom::Element* link, std::vector<FlowItem>& flow) {
-        const css::ComputedStyle& parent_style = style_of(parent);
+        Nodes children(parent.children().begin(), parent.children().end());
+        add_nodes(children, style_of(parent), owner, decorations, link, flow);
+    }
+
+    void add_nodes(const Nodes& nodes, const css::ComputedStyle& parent_style, BlockBox& owner,
+                   const std::vector<Decoration>& decorations, const dom::Element* link, std::vector<FlowItem>& flow) {
         int ordinal = 0;
-        for (const dom::Node* child : parent.children()) {
+        for (size_t i = 0; i < nodes.size(); i++) {
+            const dom::Node* child = nodes[i];
+            if (const dom::Element* e = child->as_element(); e && style_of(*e).display != Display::None &&
+                                                             (is_proper_table_child(style_of(*e).display) ||
+                                                              style_of(*e).display == Display::TableCell)) {
+                // Table parts outside a table: an anonymous table goes
+                // round each run of them (section 2.2.1, step 3).
+                Nodes run;
+                size_t j = i;
+                for (; j < nodes.size(); j++) {
+                    const dom::Element* x = nodes[j]->as_element();
+                    if (x && (is_proper_table_child(style_of(*x).display) || style_of(*x).display == Display::TableCell))
+                        run.push_back(nodes[j]);
+                    else if (!is_whitespace_only(nodes[j]) && !(x && style_of(*x).display == Display::None))
+                        break;
+                }
+                i = j - 1;
+                bool inline_context = parent_style.display == Display::Inline;
+                auto table = make_table(nullptr, parent_style, run, decorations, link, inline_context);
+                if (inline_context) {
+                    flow.push_back(InlineItem{Atomic{table.get()}});
+                    owner.atomic_boxes.push_back(std::move(table));
+                } else {
+                    flow.push_back(std::move(table));
+                }
+                continue;
+            }
             if (child->type() == dom::Node::Type::Text) {
                 flow.push_back(InlineItem{TextRun{static_cast<const dom::Text*>(child)->data, &parent_style, link,
                                                   decorations}});
@@ -169,12 +222,14 @@ private:
             if ((element->is_html(U"a") || element->is_html(U"area")) && element->has_attribute(U"href"))
                 inner_link = element;
 
-            if (is_block_level(s.display)) {
+            if (s.display == Display::Table) {
+                flow.push_back(block_for(*element, decorations, inner_link));
+            } else if (is_block_level(s.display)) {
                 auto block = block_for(*element, decorations, inner_link);
                 if (s.display == Display::ListItem) block->list_ordinal = ++ordinal;
                 flow.push_back(std::move(block));
             } else if (s.display == Display::InlineBlock || s.display == Display::InlineFlex ||
-                       s.display == Display::InlineGrid) {
+                       s.display == Display::InlineGrid || s.display == Display::InlineTable) {
                 // Decorations don't reach into atomic inlines.
                 auto block = block_for(*element, {}, inner_link);
                 flow.push_back(InlineItem{Atomic{block.get()}});
@@ -192,6 +247,171 @@ private:
                 flow.push_back(InlineItem{InlineEnd{raw, true}});
             }
         }
+    }
+
+    // ---- Tables (CSS Tables 3 section 2.2) ----
+
+    // A table: its wrapper box, holding its captions and its table grid
+    // box, which holds its rows and columns. The table's margins are the
+    // wrapper's (section 3.6.1). `element` is null for an anonymous one.
+    std::unique_ptr<BlockBox> make_table(const dom::Element* element, const css::ComputedStyle& style,
+                                         const Nodes& nodes, const std::vector<Decoration>& decorations,
+                                         const dom::Element* link, bool inline_table) {
+        auto wrapper = std::make_unique<BlockBox>();
+        wrapper->table_role = Role::Wrapper;
+        wrapper->own_style = anonymous_style(style);
+        wrapper->own_style->display = inline_table ? Display::InlineBlock : Display::Block;
+        if (element) wrapper->own_style->margin = style.margin;
+        wrapper->style = wrapper->own_style.get();
+        wrapper->decorations = decorations;
+
+        auto grid = std::make_unique<BlockBox>();
+        grid->table_role = Role::Table;
+        grid->element = element;
+        if (element) {
+            grid->own_style = std::make_unique<css::ComputedStyle>(style);
+            grid->own_style->margin = {css::Px{0}, css::Px{0}, css::Px{0}, css::Px{0}};
+        } else {
+            grid->own_style = anonymous_style(style);
+            grid->own_style->display = Display::Table;
+        }
+        grid->style = grid->own_style.get();
+        grid->decorations = decorations;
+
+        Nodes stray;
+        auto flush = [&] {
+            add_anonymous_row(*grid, stray, decorations, link);
+            stray.clear();
+        };
+        for (const dom::Node* node : nodes) {
+            const dom::Element* e = node->as_element();
+            Display d = e ? style_of(*e).display : Display::Inline;
+            if (e && d == Display::None) continue;
+            if (!e || !is_proper_table_child(d)) {
+                stray.push_back(node);
+                continue;
+            }
+            flush();
+            if (d == Display::TableCaption) {
+                auto caption = block_for(*e, decorations, link);
+                caption->table_role = Role::Caption;
+                wrapper->children.push_back(std::move(caption));
+            } else if (d == Display::TableColumnGroup || d == Display::TableColumn) {
+                grid->table_columns.push_back(column_box(*e));
+            } else if (is_row_group(d)) {
+                grid->children.push_back(row_group_box(*e, decorations, link));
+            } else {
+                grid->children.push_back(row_box(*e, decorations, link));
+            }
+        }
+        flush();
+        wrapper->children.push_back(std::move(grid));
+        return wrapper;
+    }
+
+    // A column, or a column group with only its columns kept (2.2.1,
+    // step 1).
+    std::unique_ptr<BlockBox> column_box(const dom::Element& e) {
+        auto box = std::make_unique<BlockBox>();
+        box->element = &e;
+        box->style = &style_of(e);
+        if (box->style->display == Display::TableColumn) {
+            box->table_role = Role::Column;
+            return box;
+        }
+        box->table_role = Role::ColumnGroup;
+        for (const dom::Node* child : e.children())
+            if (const dom::Element* c = child->as_element(); c && style_of(*c).display == Display::TableColumn)
+                box->children.push_back(column_box(*c));
+        return box;
+    }
+
+    std::unique_ptr<BlockBox> row_group_box(const dom::Element& e, const std::vector<Decoration>& decorations,
+                                            const dom::Element* link) {
+        auto box = std::make_unique<BlockBox>();
+        box->table_role = Role::RowGroup;
+        box->element = &e;
+        box->style = &style_of(e);
+        Nodes stray;
+        for (const dom::Node* child : e.children()) {
+            const dom::Element* c = child->as_element();
+            if (c && style_of(*c).display == Display::None) continue;
+            if (c && style_of(*c).display == Display::TableRow) {
+                add_anonymous_row(*box, stray, decorations, link);
+                stray.clear();
+                box->children.push_back(row_box(*c, decorations, link));
+            } else {
+                stray.push_back(child);
+            }
+        }
+        add_anonymous_row(*box, stray, decorations, link);
+        return box;
+    }
+
+    std::unique_ptr<BlockBox> row_box(const dom::Element& e, const std::vector<Decoration>& decorations,
+                                      const dom::Element* link) {
+        auto box = std::make_unique<BlockBox>();
+        box->table_role = Role::Row;
+        box->element = &e;
+        box->style = &style_of(e);
+        Nodes children(e.children().begin(), e.children().end());
+        add_cells(*box, children, decorations, link);
+        return box;
+    }
+
+    // An anonymous row around a run of a table's or row group's children
+    // that aren't rows; a run of only whitespace goes instead.
+    void add_anonymous_row(BlockBox& parent, const Nodes& nodes, const std::vector<Decoration>& decorations,
+                           const dom::Element* link) {
+        bool content = false;
+        for (const dom::Node* n : nodes) content |= !is_whitespace_only(n);
+        if (!content) return;
+        auto row = std::make_unique<BlockBox>();
+        row->table_role = Role::Row;
+        row->own_style = anonymous_style(*parent.style);
+        row->own_style->display = Display::TableRow;
+        row->style = row->own_style.get();
+        add_cells(*row, nodes, decorations, link);
+        parent.children.push_back(std::move(row));
+    }
+
+    // A row's cells, with an anonymous cell around each run of anything
+    // else.
+    void add_cells(BlockBox& row, const Nodes& nodes, const std::vector<Decoration>& decorations,
+                   const dom::Element* link) {
+        Nodes stray;
+        auto flush = [&] {
+            bool content = false;
+            for (const dom::Node* n : stray) content |= !is_whitespace_only(n);
+            if (content) {
+                auto cell = std::make_unique<BlockBox>();
+                cell->table_role = Role::Cell;
+                cell->own_style = anonymous_style(*row.style);
+                cell->own_style->display = Display::TableCell;
+                cell->style = cell->own_style.get();
+                cell->decorations = decorations;
+                std::vector<FlowItem> flow;
+                add_nodes(stray, *row.style, *cell, decorations, link, flow);
+                sort_flow(*cell, std::move(flow));
+                row.children.push_back(std::move(cell));
+            }
+            stray.clear();
+        };
+        for (const dom::Node* node : nodes) {
+            const dom::Element* e = node->as_element();
+            if (e && style_of(*e).display == Display::None) continue;
+            if (e && style_of(*e).display == Display::TableCell) {
+                flush();
+                const dom::Element* inner_link = link;
+                if ((e->is_html(U"a") || e->is_html(U"area")) && e->has_attribute(U"href")) inner_link = e;
+                auto cell = block_for(*e, decorations, inner_link);
+                cell->table_role = Role::Cell;
+                row.children.push_back(std::move(cell));
+            } else {
+                stray.push_back(node);
+            }
+        }
+        flush();
     }
 
     const css::StyleMap& styles_;

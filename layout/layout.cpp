@@ -443,6 +443,8 @@ private:
 
 public:
     static std::optional<double> last_baseline(const BlockBox& box) {
+        // An inline table's baseline is its first row's.
+        if (box.table_role == BlockBox::TableRole::Wrapper) return box.own_baseline;
         if (!box.lines.empty()) return box.lines.back().baseline;
         for (auto it = box.children.rbegin(); it != box.children.rend(); ++it)
             if (auto b = last_baseline(**it)) return *b + (*it)->y;
@@ -453,7 +455,7 @@ public:
 // ---- Blocks ----------------------------------------------------------------
 
 std::optional<double> first_baseline(const BlockBox& box) {
-    if (box.grid_baseline) return box.grid_baseline;
+    if (box.own_baseline) return box.own_baseline;
     if (!box.lines.empty()) return box.lines.front().baseline;
     for (const auto& child : box.children)
         if (auto b = first_baseline(*child)) return *b + child->y;
@@ -623,6 +625,7 @@ ContentResult layout_contents(BlockBox& box, std::optional<double> content_heigh
 
 BlockResult layout_block(BlockBox& box, double cb_width, std::optional<double> cb_height, bool new_context,
                          const SizeOverride* size) {
+    if (box.table_role == BlockBox::TableRole::Wrapper) return layout_table(box, cb_width, cb_height, size);
     const auto& s = *box.style;
     box.lines.clear();
     box.inline_pieces.clear();
@@ -659,7 +662,7 @@ BlockResult layout_block(BlockBox& box, double cb_width, std::optional<double> c
     auto content_of = [&](double specified) {
         return s.box_sizing == css::BoxSizing::BorderBox ? std::max(0.0, specified - frame_v) : specified;
     };
-    std::optional<double> height = resolve(s.height, cb_height);
+    std::optional<double> height = size && size->ignore_height ? std::nullopt : resolve(s.height, cb_height);
     if (height) height = content_of(*height);
     if (size && size->height) height = std::max(0.0, *size->height - frame_v);
 
@@ -704,6 +707,7 @@ BlockResult layout_block(BlockBox& box, double cb_width, std::optional<double> c
 // ---- Intrinsic widths --------------------------------------------------------
 
 Intrinsic intrinsic_widths(const BlockBox& box, bool use_width) {
+    if (box.table_role == BlockBox::TableRole::Wrapper) return table_intrinsic_widths(box);
     const auto& s = *box.style;
     if (is_flex_container(box) || is_grid_container(box)) {
         Intrinsic content = is_flex_container(box) ? flex_intrinsic_widths(box) : grid_intrinsic_widths(box);
@@ -795,6 +799,7 @@ void to_page(BlockBox& box, double parent_x, double parent_y) {
         box.marker->baseline += box.y;
     }
     for (auto& child : box.children) to_page(*child, box.x, box.y);
+    for (auto& column : box.table_columns) to_page(*column, box.x, box.y);
 }
 
 }  // namespace internal

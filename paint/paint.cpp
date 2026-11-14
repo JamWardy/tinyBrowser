@@ -48,14 +48,54 @@ void paint_decorations(const layout::TextFragment& f, double baseline, DisplayLi
     }
 }
 
+// A table cell: the backgrounds of its column group, column, row group
+// and row beneath its own, then its border, which in collapsed-borders
+// mode is drawn at twice its used width on the table's edge (CSS Tables
+// 3 sections 5.3.2 and 5.3.3.1).
+void paint_cell(const BlockBox& box, DisplayList& list) {
+    const auto& paint = *box.cell_paint;
+    if (paint.hidden_empty) return;
+    const auto& s = *box.style;
+    Rect rect{box.x, box.y, box.width, box.height};
+    if (!paint.collapsed) {
+        for (const auto& layer : paint.layers)
+            if (visible(layer)) list.push_back(FillRect{rect, layer, radii_of(s, rect.width, rect.height)});
+        paint_background_and_border(s, rect, box.border, true, list);
+        return;
+    }
+    for (const auto& layer : paint.layers)
+        if (visible(layer)) list.push_back(FillRect{rect, layer});
+    if (visible(s.background_color)) list.push_back(FillRect{rect, s.background_color});
+    std::array<double, 4> widths = box.border;
+    Rect border = rect;
+    for (int side = 0; side < 4; side++) {
+        if (!paint.table_edge[side]) continue;
+        // The half outside the cell, in the table's border area.
+        double outer = widths[side];
+        widths[side] *= 2;
+        if (side == css::kTop) { border.y -= outer; border.height += outer; }
+        if (side == css::kBottom) border.height += outer;
+        if (side == css::kLeft) { border.x -= outer; border.width += outer; }
+        if (side == css::kRight) border.width += outer;
+    }
+    if (std::any_of(widths.begin(), widths.end(), [](double w) { return w > 0; }))
+        list.push_back(DrawBorder{border, widths, s.border_color, s.border_style, {}});
+}
+
 void paint_block(const BlockBox& box, const BlockBox* skip_background, DisplayList& list) {
     const auto& s = *box.style;
     bool group = s.opacity < 1;
     if (group) list.push_back(BeginOpacity{s.opacity});
 
-    if (!box.is_anonymous())
+    using Role = BlockBox::TableRole;
+    if (box.cell_paint) {
+        paint_cell(box, list);
+    } else if (!box.is_anonymous() && box.table_role != Role::Row && box.table_role != Role::RowGroup) {
+        // Rows and row groups paint nothing of their own: their cells
+        // paint their backgrounds (CSS Tables 3 section 5.3.2).
         paint_background_and_border(s, {box.x, box.y, box.width, box.height}, box.border, &box != skip_background,
                                     list);
+    }
     if (box.marker)
         list.push_back(DrawText{box.marker->x, box.marker->baseline, box.marker->text, box.marker->font,
                                 box.marker->colour});
