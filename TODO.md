@@ -117,7 +117,7 @@ As in `DESIGN.md`:
 - [x] The track sizing algorithm
 - [x] Item alignment, baselines and content alignment, and the
       container's sizes and baseline
-- [ ] Try it by hand: the shop's three pages against Chrome
+- [x] Try it by hand: the shop's three pages against Chrome
 
 ## Stage 5: tables
 
