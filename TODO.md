@@ -134,7 +134,7 @@ As in `DESIGN.md`:
       alignment, captions and positions
 - [x] Separated and collapsed borders
 - [x] Painting: the table's area and the cell background layers
-- [ ] Try it by hand: tables with spans, captions, both border models,
+- [x] Try it by hand: tables with spans, captions, both border models,
       fixed layout, percentages and `vertical-align`, against Chrome
 
 ## Stage 6: forms
