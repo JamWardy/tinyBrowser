@@ -17,8 +17,12 @@ class FormElement;
 // plain Element.
 dom::Element* create_element(dom::Document& document, dom::Namespace ns, const std::u32string& local_name);
 
-// Builds each control's shadow tree and sets its state from its
-// attributes and children, once the page is parsed.
+// Builds a new control's shadow tree and sets its state from its
+// attributes, once they're set: by the parser after the tag's
+// attributes, by scripts at once.
+void element_created(dom::Element& element);
+// Once the page is parsed: textareas and selects take their state from
+// the children the parser added.
 void prepare(dom::Document& document);
 
 class FormElement : public dom::Element {
@@ -40,6 +44,9 @@ public:
     // Set once the user has interacted with it and moved on, or tried
     // to submit its form; :user-invalid needs it.
     bool user_validity = false;
+    // setCustomValidity()'s message: the customError state when not
+    // empty.
+    std::u32string custom_validity;
 
     virtual void build_shadow_tree() {}
     // The spec's reset algorithm.
@@ -87,12 +94,15 @@ protected:
     // The placeholder div, if there's a placeholder, then the inner
     // editor.
     void build_editor();
+    // Empties the shadow tree, for building it again.
+    void clear_shadow();
     void set_text(std::u32string text, bool by_user);
+    bool dirty_value_ = false;
+    bool edited_by_user_ = false;
 
 private:
     dom::Element* inner_editor_ = nullptr;
     dom::Text* text_ = nullptr;
-    bool edited_by_user_ = false;
 };
 
 enum class InputType { Text, Search, Tel, Url, Email, Password, Number, Checkbox, Radio, Hidden, Submit, Reset, Button };
@@ -112,12 +122,18 @@ public:
     bool bad_input() const;
 
     bool checked() const { return checked_; }
-    // As the user checks it: sets the dirty checkedness flag, and
-    // unchecks the rest of a radio's group.
-    void set_checked_by_user(bool checked);
+    // As the user or the checked setter checks it: sets the dirty
+    // checkedness flag, and unchecks the rest of a radio's group.
+    void set_checked(bool checked);
+    // A radio's group: the radios with its form owner and name, itself
+    // included.
+    std::vector<InputElement*> radio_group();
 
     void build_shadow_tree() override;
     void reset() override;
+    void attribute_changed(const std::u32string& name) override;
+    // As the value IDL attribute's setter: the dirty value flag set.
+    void set_value(std::u16string value);
 
     // The value sanitisation algorithm for this input's type.
     std::u32string sanitise(std::u32string value) const;
@@ -135,6 +151,9 @@ public:
     std::u32string value() const override { return text(); }
     void build_shadow_tree() override;
     void reset() override;
+    void children_changed() override;
+    void attribute_changed(const std::u32string& name) override;
+    void set_value(std::u32string value);
 };
 
 class OptionElement : public dom::Element {
@@ -142,6 +161,9 @@ public:
     using Element::Element;
     bool selected = false;
     bool dirty = false;
+    void attribute_changed(const std::u32string& name) override;
+    void children_changed() override;
+    class SelectElement* select() const;
     std::u32string value() const;
     // Its label attribute, or its text with whitespace collapsed.
     std::u32string label() const;
@@ -165,10 +187,11 @@ public:
 
     void build_shadow_tree() override;
     void reset() override;
-
-private:
+    void children_changed() override;
     // Shows the selected option's label in the inner div.
     void update_label();
+
+private:
     dom::Text* label_ = nullptr;
 };
 

@@ -1,0 +1,139 @@
+#pragma once
+
+// A document's scripts: its realm and Window, running its scripts as
+// the HTML spec says, and the event loop they run in.
+
+#include <deque>
+#include <functional>
+#include <map>
+#include <memory>
+#include <set>
+
+#include "bindings/objects.h"
+#include "html/tree_builder.h"
+#include "net/http.h"
+
+namespace bindings {
+
+// What a page asks of the browser it's in.
+class BrowserHooks {
+public:
+    virtual ~BrowserHooks() = default;
+    // Loads a new document, the way following a link does.
+    virtual void navigate(net::Request request, bool replace) = 0;
+    // A same-document history entry: pushState, replaceState, a
+    // fragment.
+    virtual void add_history_entry(const net::Url& url, bool replace) = 0;
+    virtual void history_go(int delta) = 0;
+    virtual size_t history_length() = 0;
+    // A task changed something: style, layout and paint again.
+    virtual void rendering_needed() = 0;
+    virtual double viewport_width() = 0;
+    virtual double viewport_height() = 0;
+    virtual double scroll_y() = 0;
+    virtual void scroll_to(double y) = 0;
+    virtual void alert(const std::u16string& message) = 0;
+    virtual bool confirm(const std::u16string& message) = 0;
+    // What elements' methods do that the browser's own handling does:
+    // focus, a click with its activation, submitting and resetting a
+    // form, and showing a control's validation message.
+    virtual void focus(dom::Element* element) = 0;
+    virtual void click(dom::Element& element) = 0;
+    virtual void submit_form(forms::FormElement& form, dom::Element* submitter, bool from_submit_method) = 0;
+    virtual void reset_form(forms::FormElement& form) = 0;
+    virtual void report_validity(forms::Control& control) = 0;
+};
+
+class Page : public js::Host, public html::ParseHooks {
+public:
+    explicit Page(BrowserHooks& hooks);
+    ~Page() override;
+
+    BrowserHooks& hooks;
+    js::Realm* realm = nullptr;
+    dom::Document* document = nullptr;
+    Window window;
+    Location location{this};
+    History history{this};
+    Navigator navigator;
+    Crypto crypto;
+    // The current history entry's state, and each same-document entry's
+    // by the browser's id for it.
+    js::Value state = js::Value::null();
+    std::map<int, js::Value> saved_states;
+    std::u16string ready_state = u"loading";
+    // While a dialog is up: its tasks wait.
+    bool paused = false;
+
+    // Parses and runs the page: its scripts as they come, then the
+    // deferred ones, DOMContentLoaded, and load as a task.
+    std::unique_ptr<dom::Document> load(std::u32string input, net::Url url);
+
+    // ---- The event loop ----
+    void queue_task(std::function<void()> task);
+    int set_timer(js::Value handler, double ms, std::vector<js::Value> args, bool repeat);
+    void clear_timer(int id);
+    void perform_microtask_checkpoint();
+    // Done after a task the browser itself ran, such as a click's.
+    void after_task();
+
+    // Runs a callback a script gave, reporting what it throws.
+    void call_reporting(js::Value f, js::Value this_value, js::Args args);
+    void report_exception(js::Value error);
+    void console_print(const char* level, const std::vector<js::Value>& args);
+    std::u16string inspect(js::Value v, int depth = 0);
+
+    // A script element connected by a script, rather than the parser.
+    void node_inserted(dom::Node& node);
+
+    // js::Host
+    void enqueue_job(js::Value job) override;
+    js::ModuleRecord* load_module(const std::u16string& referrer_url, const std::u16string& specifier) override;
+    void promise_rejected(js::Object* promise, bool handled) override;
+    // html::ParseHooks
+    void document_created(dom::Document& document) override;
+    void script_end_tag(dom::Element& script) override;
+
+private:
+    struct PendingScript {
+        dom::Element* element;
+        bool module;
+        std::u16string source;
+        std::u16string url;
+    };
+    // The HTML spec's "prepare the script element" (4.12.1.1).
+    void prepare_script(dom::Element& script, bool parser_inserted);
+    void run_classic(const std::u16string& source, const std::u16string& url);
+    void run_module_source(const std::u16string& source, const std::u16string& url);
+    std::optional<std::u16string> fetch_script(dom::Element& script, net::Url& url);
+    void run_pending(PendingScript& s);
+    void drain_tasks();
+    void schedule_drain();
+    void finish_parsing();
+
+    int roots_ = -1;
+    std::shared_ptr<bool> alive_token_ = std::make_shared<bool>(true);
+    int script_depth_ = 0;
+    std::deque<js::Value> microtasks_;
+    std::deque<std::function<void()>> tasks_;
+    bool drain_scheduled_ = false;
+    struct Timer {
+        js::Value handler;
+        std::vector<js::Value> args;
+        double ms;
+        bool repeat;
+        int nesting;
+    };
+    std::map<int, Timer> timers_;
+    int next_timer_ = 1;
+    int timer_nesting_ = 0;
+    std::vector<js::Object*> rejected_unhandled_;
+    std::map<std::u16string, js::ModuleRecord*> modules_;
+    std::vector<PendingScript> deferred_;
+    std::set<dom::Element*> started_scripts_;
+    bool performing_checkpoint_ = false;
+};
+
+Page* current_page();
+
+}  // namespace bindings

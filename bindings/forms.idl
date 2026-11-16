@@ -1,0 +1,226 @@
+// The HTML Standard's form interfaces.
+
+[Impl=forms::FormElement, LegacyOverrideBuiltIns, LegacyUnenumerableNamedProperties]
+interface HTMLFormElement : HTMLElement {
+  [Reflect=accept-charset] attribute DOMString acceptCharset;
+  attribute USVString action;
+  [Reflect] attribute DOMString autocomplete;
+  attribute DOMString enctype;
+  attribute DOMString encoding;
+  attribute DOMString method;
+  [Reflect] attribute DOMString name;
+  [Reflect=novalidate] attribute boolean noValidate;
+  [Reflect] attribute DOMString target;
+  [Reflect] attribute DOMString rel;
+  [SameObject] readonly attribute HTMLFormControlsCollection elements;
+  readonly attribute unsigned long length;
+  getter Element? (unsigned long index);
+  // (RadioNodeList or Element)? in the spec: the generator has no unions.
+  getter any (DOMString name);
+  undefined submit();
+  undefined requestSubmit(optional HTMLElement? submitter = null);
+  undefined reset();
+  boolean checkValidity();
+  boolean reportValidity();
+};
+
+[Impl=bindings::HTMLCollection]
+interface HTMLFormControlsCollection : HTMLCollection {
+  // (RadioNodeList or Element)? in the spec.
+  getter any namedItem(DOMString name);
+};
+
+[Impl=bindings::NodeList]
+interface RadioNodeList : NodeList {
+  attribute DOMString value;
+};
+
+[Impl=bindings::HTMLCollection]
+interface HTMLOptionsCollection : HTMLCollection {
+  attribute unsigned long length;
+  attribute long selectedIndex;
+};
+
+[Impl=forms::InputElement]
+interface HTMLInputElement : HTMLElement {
+  [Reflect] attribute DOMString accept;
+  [Reflect] attribute DOMString alt;
+  [Reflect] attribute DOMString autocomplete;
+  [Reflect=checked] attribute boolean defaultChecked;
+  attribute boolean checked;
+  [Reflect] attribute DOMString dirName;
+  [Reflect] attribute boolean disabled;
+  readonly attribute HTMLFormElement? form;
+  [Reflect] attribute boolean formNoValidate;
+  attribute boolean indeterminate;
+  [Reflect] attribute DOMString max;
+  attribute long maxLength;
+  [Reflect] attribute DOMString min;
+  attribute long minLength;
+  [Reflect] attribute boolean multiple;
+  [Reflect] attribute DOMString name;
+  [Reflect] attribute DOMString pattern;
+  [Reflect] attribute DOMString placeholder;
+  [Reflect=readonly] attribute boolean readOnly;
+  [Reflect] attribute boolean required;
+  attribute unsigned long size;
+  [ReflectURL] attribute USVString src;
+  [Reflect] attribute DOMString step;
+  attribute DOMString type;
+  [Reflect=value] attribute DOMString defaultValue;
+  attribute DOMString value;
+  attribute unrestricted double valueAsNumber;
+  undefined stepUp(optional long n = 1);
+  undefined stepDown(optional long n = 1);
+  readonly attribute boolean willValidate;
+  readonly attribute ValidityState validity;
+  readonly attribute DOMString validationMessage;
+  boolean checkValidity();
+  boolean reportValidity();
+  undefined setCustomValidity(DOMString error);
+  readonly attribute NodeList? labels;
+  undefined select();
+  attribute unsigned long? selectionStart;
+  attribute unsigned long? selectionEnd;
+  attribute DOMString? selectionDirection;
+  undefined setSelectionRange(unsigned long start, unsigned long end, optional DOMString direction);
+};
+
+[Impl=forms::TextAreaElement]
+interface HTMLTextAreaElement : HTMLElement {
+  [Reflect] attribute DOMString autocomplete;
+  attribute unsigned long cols;
+  [Reflect] attribute DOMString dirName;
+  [Reflect] attribute boolean disabled;
+  readonly attribute HTMLFormElement? form;
+  attribute long maxLength;
+  attribute long minLength;
+  [Reflect] attribute DOMString name;
+  [Reflect] attribute DOMString placeholder;
+  [Reflect=readonly] attribute boolean readOnly;
+  [Reflect] attribute boolean required;
+  attribute unsigned long rows;
+  [Reflect] attribute DOMString wrap;
+  readonly attribute DOMString type;
+  attribute DOMString defaultValue;
+  attribute DOMString value;
+  readonly attribute unsigned long textLength;
+  readonly attribute boolean willValidate;
+  readonly attribute ValidityState validity;
+  readonly attribute DOMString validationMessage;
+  boolean checkValidity();
+  boolean reportValidity();
+  undefined setCustomValidity(DOMString error);
+  readonly attribute NodeList labels;
+  undefined select();
+  attribute unsigned long selectionStart;
+  attribute unsigned long selectionEnd;
+  attribute DOMString selectionDirection;
+  undefined setSelectionRange(unsigned long start, unsigned long end, optional DOMString direction);
+};
+
+[Impl=forms::ButtonElement]
+interface HTMLButtonElement : HTMLElement {
+  [Reflect] attribute boolean disabled;
+  readonly attribute HTMLFormElement? form;
+  [ReflectURL=formaction] attribute USVString formAction;
+  [Reflect=formnovalidate] attribute boolean formNoValidate;
+  [Reflect] attribute DOMString name;
+  attribute DOMString type;
+  [Reflect] attribute DOMString value;
+  readonly attribute boolean willValidate;
+  readonly attribute ValidityState validity;
+  readonly attribute DOMString validationMessage;
+  boolean checkValidity();
+  boolean reportValidity();
+  undefined setCustomValidity(DOMString error);
+  readonly attribute NodeList labels;
+};
+
+[Impl=forms::SelectElement]
+interface HTMLSelectElement : HTMLElement {
+  [Reflect] attribute DOMString autocomplete;
+  [Reflect] attribute boolean disabled;
+  readonly attribute HTMLFormElement? form;
+  [Reflect] attribute boolean multiple;
+  [Reflect] attribute DOMString name;
+  [Reflect] attribute boolean required;
+  attribute unsigned long size;
+  readonly attribute DOMString type;
+  [SameObject] readonly attribute HTMLOptionsCollection options;
+  attribute unsigned long length;
+  getter HTMLOptionElement? item(unsigned long index);
+  undefined add(HTMLElement element, optional any before);
+  undefined remove(optional long index);
+  [SameObject] readonly attribute HTMLCollection selectedOptions;
+  attribute long selectedIndex;
+  attribute DOMString value;
+  readonly attribute boolean willValidate;
+  readonly attribute ValidityState validity;
+  readonly attribute DOMString validationMessage;
+  boolean checkValidity();
+  boolean reportValidity();
+  undefined setCustomValidity(DOMString error);
+  readonly attribute NodeList labels;
+};
+
+[Impl=forms::OptionElement]
+interface HTMLOptionElement : HTMLElement {
+  [Reflect] attribute boolean disabled;
+  readonly attribute HTMLFormElement? form;
+  attribute DOMString label;
+  [Reflect=selected] attribute boolean defaultSelected;
+  attribute boolean selected;
+  attribute DOMString value;
+  attribute DOMString text;
+  readonly attribute long index;
+};
+
+[Impl=dom::Element]
+interface HTMLFieldSetElement : HTMLElement {
+  [Reflect] attribute boolean disabled;
+  readonly attribute HTMLFormElement? form;
+  [Reflect] attribute DOMString name;
+};
+
+[Impl=bindings::ValidityState]
+interface ValidityState {
+  readonly attribute boolean valueMissing;
+  readonly attribute boolean typeMismatch;
+  readonly attribute boolean patternMismatch;
+  readonly attribute boolean tooLong;
+  readonly attribute boolean tooShort;
+  readonly attribute boolean rangeUnderflow;
+  readonly attribute boolean rangeOverflow;
+  readonly attribute boolean stepMismatch;
+  readonly attribute boolean badInput;
+  readonly attribute boolean customError;
+  readonly attribute boolean valid;
+};
+
+[Impl=bindings::Event]
+interface SubmitEvent : Event {
+  constructor(DOMString type, optional SubmitEventInit eventInitDict = {});
+  readonly attribute HTMLElement? submitter;
+};
+
+dictionary SubmitEventInit : EventInit {
+  HTMLElement? submitter = null;
+};
+
+[Impl=bindings::FormData]
+interface FormData {
+  constructor(optional HTMLFormElement form, optional HTMLElement? submitter = null);
+  undefined append(USVString name, USVString value);
+  undefined delete(USVString name);
+  any get(USVString name);
+  sequence<USVString> getAll(USVString name);
+  boolean has(USVString name);
+  undefined set(USVString name, USVString value);
+  iterable<USVString, USVString>;
+};
+
+[Impl=bindings::Event]
+interface FormDataEvent : Event {
+  readonly attribute FormData formData;
+};

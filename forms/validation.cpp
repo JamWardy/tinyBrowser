@@ -8,6 +8,8 @@
 
 namespace forms {
 
+Validity validity_states(const Control& control);
+
 namespace {
 
 bool is_alnum(char32_t c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'); }
@@ -190,6 +192,12 @@ bool is_candidate(const Control& control) {
 }
 
 Validity validity(const Control& control) {
+    Validity v = validity_states(control);
+    v.custom_error = !control.custom_validity.empty();
+    return v;
+}
+
+Validity validity_states(const Control& control) {
     Validity v;
     bool required = control.has_attribute(U"required");
     if (auto* input = dynamic_cast<const InputElement*>(&control)) {
@@ -239,6 +247,7 @@ Validity validity(const Control& control) {
 }
 
 std::u32string validation_message(const Control& control) {
+    if (!control.custom_validity.empty()) return control.custom_validity;
     Validity v = validity(control);
     auto* input = dynamic_cast<const InputElement*>(&control);
     if (v.value_missing) {

@@ -167,16 +167,25 @@ As in `DESIGN.md`:
 
 ## Stage 7: JavaScript
 
-- [ ] Design it in `DESIGN.md`, after reading the specs for it
-- [ ] The engine's tokeniser and parser
-- [ ] The tree-walking interpreter
-- [ ] Promises and `async`/`await`
-- [ ] Modules
-- [ ] Regular expressions
-- [ ] The DOM bindings and the event loop
-- [ ] `location`, `history`, `URLSearchParams`, `atob` and the rest
-      the shop's pages use
-- [ ] Try it by hand
+As in `DESIGN.md`:
+
+- [x] Design it in `DESIGN.md`, after reading the specs for it
+- [x] The tokeniser and parser, in `js/`
+- [x] Values, objects, the heap and its collector
+- [x] The tree-walking interpreter
+- [x] The library: the built-in objects
+- [x] Generators, promises and `async`/`await`, on coroutine threads
+- [x] Regular expressions, with `js/make_case_folding.py` and the
+      table it writes
+- [x] Modules
+- [x] The IDL files and `bindings/generate.py`
+- [x] Changing the DOM, with the form controls' steps
+- [x] Scripts in the page, and the event loop
+- [x] Events, and the ones the browser fires
+- [x] `location`, `history`, `URL`, `URLSearchParams`, `fetch`,
+      timers, `console`, `atob` and `btoa`, and `crypto.randomUUID()`
+- [ ] Try it by hand: the shop's search, with the gateway running; a
+      page of scripts exercising the language and the DOM
 
 ## Stage 8: origins
 

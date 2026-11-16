@@ -150,7 +150,8 @@ Each one is designed here in full before it's built.
    `async`/`await`, modules, and regular expressions on a backtracking
    matcher, as V8's Irregexp is one; then the DOM bindings, the event
    loop, and the browser's objects the shop's pages use, such as
-   `location`, `history`, `URLSearchParams` and `atob`.
+   `location`, `history`, `URLSearchParams` and `atob`. Designed in
+   full below.
 8. **Origins:** same-origin rules, CORS with preflights, and
    `localStorage`.
 9. **Bytecode:** the engine compiles each function to bytecode and
@@ -1169,3 +1170,290 @@ the dirty flags and user validity cleared.
   `caret-color` or `field-sizing`, and no autofill or spellchecking.
 - A form's `target` is ignored: everything loads in the one window.
 - Arrow keys don't move between the radios of a group.
+
+## Stage 7: JavaScript
+
+The engine in `js/`, which knows nothing of the browser, as V8 knows
+nothing of Blink; and the browser's side in `bindings/`: the DOM's
+objects for scripts, running scripts in pages, and the event loop.
+Scripts run in strict mode, classic ones included, so sloppy mode's
+quirks are left out (`with`, implicit globals, `arguments` aliasing
+parameters, `this` coerced to an object).
+
+### The engine's parts
+
+ECMAScript's own names are used throughout: completion records,
+environment records, the abstract operations (`ToPrimitive`,
+`OrdinaryGet`, `Call`, `Construct` and the rest) and the objects'
+internal methods.
+
+- **Tokeniser** (`js/lexer.cpp`): the lexical grammar (section 12):
+  identifiers, keywords, punctuators, numbers (decimal, hex, octal,
+  binary, with `_` separators), strings and template pieces with their
+  escapes, regular expression literals, comments, and line
+  terminators, remembered for automatic semicolon insertion. Whether a
+  `/` starts a regular expression is the parser's to say, as the
+  grammar's goal symbols make it. Identifiers may hold any non-ASCII
+  letter, not just Unicode's ID_Start and ID_Continue, whose tables
+  aren't carried.
+- **Parser** (`js/parser.cpp`): recursive descent over the syntactic
+  grammar (sections 13 to 16) into a tree, with automatic semicolon
+  insertion (12.10). Arrow function parameters and destructuring
+  assignment are parsed first as the expressions they look like, then
+  reinterpreted, as the spec's cover grammars do. Early errors are
+  reported as `SyntaxError`s where they're cheap to find: duplicate
+  `let` bindings, `await` and `yield` where they can't be, `break`
+  outside a loop.
+- **Interpreter** (`js/interpreter.cpp`): walks the tree, as the
+  spec's runtime semantics evaluate it. Throws are C++ exceptions
+  carrying the thrown value; `return`, `break` and `continue` are
+  completion records.
+
+### Values and the heap
+
+- A value is one of ECMAScript's types: undefined, null, a boolean, a
+  number (a double), a string, a symbol or an object. Strings are
+  UTF-16, as the spec defines them, so `length` and indexing count
+  code units; text crossing to the DOM is converted.
+- Strings, symbols, objects and environments live in the engine's
+  heap, freed by a mark-and-sweep collector. It runs only between the
+  event loop's tasks, after enough has been allocated. Its roots are
+  the realm (the global object and the intrinsics), the job and task
+  queues, what the browser holds (wrappers and event listeners), and
+  the stacks of suspended generators and async functions (below).
+- A function's stack is the native one, checked against a limit, so
+  deep recursion throws a `RangeError` ("Maximum call stack size
+  exceeded", as V8 says) instead of crashing.
+
+### Objects
+
+Ordinary objects and the exotic ones the spec defines, each with the
+internal methods (`[[GetOwnProperty]]`, `[[DefineOwnProperty]]`,
+`[[Get]]`, `[[Set]]`, `[[Delete]]`, `[[OwnPropertyKeys]]`) as section
+10 gives them: arrays (with `length`), strings, bound functions,
+arguments objects (unmapped, as in strict mode), and functions, both
+ones written in JavaScript and built-in ones written in C++. Own keys
+come in the spec's order: integer indexes ascending, then strings,
+then symbols, each in the order they were added. Arrays keep their
+elements in a vector while they're dense.
+
+### Generators and async functions
+
+A tree-walking interpreter can't pause in the middle of evaluating a
+function and return to its caller, so each generator and each call of
+an async function runs on a thread of its own. Only one thread ever
+runs at a time: resuming one hands control to it and waits until it
+yields, awaits or finishes. It's a coroutine built from threads.
+Stage 9's bytecode replaces this with suspended frames of its own, as
+V8's generators are.
+
+A suspended generator's values are on its own stack, which the
+collector can't follow exactly, so it scans those stacks
+conservatively: any word that's the address of something in the heap
+keeps that thing alive, as JavaScriptCore scans stacks. Registers are
+saved onto the stack before it suspends, so none are missed. Lists of
+values the interpreter is building, which live outside the stack, are
+registered with the collector while they exist. A generator that's
+collected while suspended has its thread unwound without running any
+more of its code, `finally` blocks included.
+
+### Promises and jobs
+
+Promises as section 27.2 defines them. Their reactions are jobs the
+engine hands to the host (HostEnqueuePromiseJob), which the browser
+puts on its microtask queue. A rejection with no handler by the time
+the microtask queue empties is reported as Chrome reports it:
+"Uncaught (in promise)".
+
+### The library
+
+The global object's functions (`parseInt`, `parseFloat`, `isNaN`,
+`isFinite`, `encodeURI(Component)` and `decodeURI(Component)`), and
+the built-in objects with their constructors and prototypes:
+`Object`, `Function`, `Boolean`, `Symbol` (with the well-known
+symbols), the `Error` types, `Number`, `Math`, `String`, `Array`,
+`Map`, `Set`, `WeakMap`, `WeakSet`, `JSON`, `Promise`, `RegExp`,
+`Date`, the iterator prototypes, and generators' and async functions'
+objects. Each method follows its section's steps.
+
+- Numbers become strings as Number::toString says: the shortest digits
+  that read back as the same number, with an exponent past 21 digits
+  or before 7 leading zeros.
+- `Date` keeps a time value in milliseconds and uses the system's time
+  zone through the C library. It parses the spec's date time string
+  format and what `Date.prototype.toString` and `toUTCString` write.
+- `Array.prototype.sort` is a stable merge sort, as the spec requires.
+
+### Regular expressions
+
+`js/regexp.cpp` parses a pattern by the spec's grammar (section 22.2)
+with the `d`, `g`, `i`, `m`, `s`, `u` and `y` flags: classes, escapes,
+groups (named and not), backreferences, lookahead and lookbehind, and
+greedy and lazy quantifiers. It compiles the pattern to a tree of
+nodes and matches with backtracking, as V8's Irregexp does; matching
+gives up with an error after too many steps rather than run forever.
+The `i` flag compares characters by Unicode's simple case folding,
+from `js/case_folding.inc`, which `js/make_case_folding.py` writes from
+Unicode's `CaseFolding.txt`, as the spec's Canonicalize uses it.
+
+### Modules
+
+Source text module records, as section 16.2 defines them: parsing
+finds the imports and exports; linking resolves each import to the
+binding it names, through re-exports and `export *`; evaluating runs
+each module once, its dependencies first, in the depth-first order the
+spec's InnerModuleEvaluation gives. `import()` returns a promise for
+the module's namespace object. `import.meta.url` is the module's URL.
+The host fetches the modules (HostLoadImportedModule).
+
+### Scripts in a page
+
+As the HTML spec's "scripting" section says, when the parser reaches
+a script's end tag:
+
+- **A classic script** without `defer` or `async`: the parser pauses,
+  the script is fetched if it has a `src`, run, and parsing goes on,
+  so it sees the document as far as it's been parsed.
+- **`defer`** classic scripts and **module scripts** (deferred unless
+  `async`): fetched, and run in order once parsing ends.
+- **`async`** scripts run as soon as they're fetched, as tasks.
+- **Inline module scripts** are fetched along with their imports and
+  run with the deferred ones.
+
+When parsing ends: the deferred scripts run, `DOMContentLoaded` fires
+at the document, then `load` at the window. `document.write` isn't
+supported. Fetching is done as stage 1's client does it, which blocks
+the window while it waits.
+
+### The event loop
+
+As the HTML spec's event loop: take a task (a click, a timer, a
+fetch's reply, a script to run), run it, run every microtask, then
+update the rendering: style, layout and paint again if anything
+changed. Tasks are run from Cocoa's run loop, one at a time.
+`setTimeout` and `setInterval` make timer tasks (nested more than five
+deep, clamped to at least 4ms, as the spec says), and `queueMicrotask` adds a microtask.
+
+### The bindings
+
+Each DOM interface is written in Web IDL in `bindings/*.idl`, in a
+subset: interfaces with inheritance, attributes (`readonly`,
+`[Reflect]`), operations with optional and variadic arguments,
+indexed and named getters, constructors, `[SameObject]`,
+`[LegacyUnforgeable]` for `location`, dictionaries, callback
+functions and namespaces. `bindings/generate.py` turns them into C++,
+as Blink's bindings generator does: a prototype object per interface,
+chained as the interfaces inherit; accessor properties for attributes
+and methods for operations on it; and Web IDL's conversions of
+arguments (`DOMString`, `boolean`, numbers, nullable and optional
+types, dictionaries, callbacks). The C++ each binding calls is written
+by hand.
+
+Each node gets one wrapper object, made when a script first sees it
+and kept as long as the document, so properties a script adds stay.
+The global object is the `Window`.
+
+### The DOM for scripts
+
+- **Changing the tree:** the DOM spec's insert, remove, replace and
+  pre-insertion checks, behind `appendChild`, `insertBefore`,
+  `removeChild`, `replaceChild`, `append`, `prepend`, `before`,
+  `after`, `remove` and `replaceChildren`; `textContent`; `innerHTML`,
+  set with the HTML spec's fragment parsing algorithm and read with
+  its serialisation algorithm; `createElement`, `createTextNode` and
+  `createDocumentFragment`.
+- **Finding nodes:** `getElementById`, `querySelector` and
+  `querySelectorAll` (stage 3's selectors), `getElementsByTagName` and
+  `getElementsByClassName`, `children`, `childNodes`, and the
+  parent, sibling and child accessors.
+- **Attributes:** `getAttribute`, `setAttribute`, `removeAttribute`,
+  `hasAttribute`, `toggleAttribute`, `id`, `className`, `classList`
+  (a DOMTokenList), `dataset`, and the HTML elements' reflected
+  attributes (`href`, `type`, `name`, `hidden` and the rest).
+- **Forms:** `value`, `checked`, `defaultValue`, `disabled`,
+  `required`, `form`, `elements` (with each field also a named
+  property of its form, as `form.term`), `requestSubmit()`, `submit()`,
+  `reset()`, `checkValidity()`, `reportValidity()`,
+  `setCustomValidity()` (the customError state stage 6 left out),
+  `validity` and `validationMessage`; `select.value`, `options` and
+  `selectedIndex`. Changing a control's attributes or children from a
+  script runs the spec's steps for it: a new `type` rebuilds its shadow
+  tree, and `value` and `checked` attributes count until the dirty
+  flags are set.
+- **Events:** `addEventListener` (with `capture`, `once` and
+  `passive`), `removeEventListener` and `dispatchEvent`; the DOM spec's
+  dispatch, through capture, target and bubble phases, with
+  `stopPropagation`, `stopImmediatePropagation` and `preventDefault`;
+  `onclick`-style event handler attributes and properties; `Event`,
+  `MouseEvent`, `KeyboardEvent`, `FocusEvent`, `InputEvent` and
+  `SubmitEvent`, with their constructors.
+- **What the browser fires:** a click fires `mousedown`, `mouseup`
+  and `click`, and the activation behaviour stage 6 runs happens only
+  if `click` isn't cancelled, with a checkbox's and radio's change
+  undone if it is (the spec's legacy-pre-activation and
+  legacy-canceled-activation behaviours); typing fires `keydown`,
+  `beforeinput`, `input` and `keyup`; leaving a changed field fires
+  `change`; checkboxes, radios and selects fire `input` and `change`;
+  focus fires `blur`, `focusout`, `focus` and `focusin`; submitting
+  fires `submit` (cancellable, with its `submitter`) and `formdata`;
+  invalid controls fire `invalid`; resetting fires `reset`.
+
+### The browser's objects
+
+- `window` and `self`, `document`, `console` (`log`, `info`, `warn`,
+  `error`, `debug`, written to the terminal as Chrome's console shows
+  them), `setTimeout`, `setInterval`, `clearTimeout`,
+  `clearInterval`, `queueMicrotask`, `atob` and `btoa`, and
+  `crypto.randomUUID()`.
+- `location`: its parts as getters, its setters, `assign`, `replace`
+  and `reload`, each navigating; changing only the fragment doesn't
+  reload.
+- `history`: `length`, `state`, `back()`, `pushState` and
+  `replaceState`, which change the URL and history without loading;
+  going back to such an entry fires `popstate`.
+- `URL` and `URLSearchParams`, on stage 1's URL parser, as the URL
+  spec defines them; `URLSearchParams` takes a string, a record or a
+  sequence of pairs, and serialises with the
+  `application/x-www-form-urlencoded` serialiser stage 6 wrote.
+- `fetch()`, with `Headers` and `Response` (`ok`, `status`,
+  `statusText`, `headers`, `url`, `text()` and `json()`): it takes a
+  URL and an init dictionary (`method`, `headers`, `body` as a string),
+  runs the request as a task, and resolves with the response. There
+  are no origin checks yet: a page can read any reply until stage 8
+  adds CORS. `localStorage` comes in stage 8 too.
+
+### Errors
+
+An uncaught exception, in a script, a listener or a timer, is written
+to the terminal as Chrome's console shows it: `Uncaught TypeError: x
+is not a function`, then the script's URL and line. The page goes on.
+
+### Where tinybrowser does less
+
+- Strict mode only; no `with`, `eval`'s direct form runs as indirect,
+  and no `Function` constructor from strings.
+- No `Proxy`, `Reflect`, typed arrays, `ArrayBuffer`, `BigInt`,
+  `WeakRef`, `Intl` or `Atomics`; `toLocaleString` is `toString`.
+- Regular expressions have no `\p{…}` property escapes and no `v`
+  flag.
+- Without the `u` flag, `i` matches by Unicode's simple case folding,
+  as it does with `u`, rather than by upper-casing: a few characters,
+  such as `ſ` and the Kelvin sign, match `s` and `k` where Chrome's
+  don't.
+- A module with top-level `await` runs as an async function, and the
+  modules that import it wait for it to finish.
+- No `document.write`, workers, `element.style`, `getComputedStyle`
+  or `MutationObserver`.
+- Requests block the window while they wait; loading off the main
+  thread is for stage 10's processes.
+- Scripts are decoded as UTF-8 whatever their `charset`.
+- `WeakMap` and `WeakSet` hold their keys strongly; `normalize()`
+  returns the string unchanged; `localeCompare` compares code units;
+  `toLowerCase` and `toUpperCase` map one character at a time, without
+  Unicode's special casings.
+- Setting a part of `location` builds the new URL's text and parses
+  it, rather than running the URL parser from that part's state.
+- A history entry's state lives with its document: going back to an
+  entry whose document is loaded again gives `history.state` null.
+- No `mousemove`, `mouseover`, `keypress`, `pagehide` or `unload`;
+  `screenX` and `screenY` are the same as `clientX` and `clientY`.

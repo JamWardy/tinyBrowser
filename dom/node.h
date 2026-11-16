@@ -6,6 +6,7 @@
 #include <string_view>
 #include <vector>
 
+#include "dom/event_target.h"
 #include "net/url.h"
 
 namespace dom {
@@ -16,7 +17,7 @@ class Document;
 class Element;
 class ShadowRoot;
 
-class Node {
+class Node : public EventTarget {
 public:
     enum class Type {
         Document, DocumentType, DocumentFragment, ShadowRoot, Element, Text, Comment, ProcessingInstruction,
@@ -47,6 +48,17 @@ public:
 
     // The shadow host of the shadow tree this node is in, if it's in one.
     Element* shadow_host() const;
+
+    // In its document's tree, not removed or never inserted.
+    bool is_connected() const;
+    // Moves it and its descendants to another document (DOM's adopt).
+    void adopt(Document* document);
+
+    // Run after a child is added or removed, or a child text node's data
+    // changes, for elements whose state follows their children.
+    virtual void children_changed() {}
+
+    EventTarget* event_parent() override;
 
 protected:
     Node(Type type, Document* document) : type_(type), document_(document) {}
@@ -85,6 +97,11 @@ public:
     std::optional<std::u32string> attribute(std::u32string_view name) const;
     bool has_attribute(std::u32string_view name) const { return attribute(name).has_value(); }
     void append_attribute(Attribute attribute) { attributes_.push_back(std::move(attribute)); }
+    // Setting and removing an attribute without a namespace, which runs
+    // attribute_changed.
+    void set_attribute(const std::u32string& name, const std::u32string& value);
+    void remove_attribute(const std::u32string& name);
+    virtual void attribute_changed(const std::u32string& name) { (void)name; }
 
     // A template's contents, which its children are parsed into.
     DocumentFragment* template_contents() const { return template_contents_; }
@@ -133,6 +150,11 @@ class Text : public Node {
 public:
     Text(Document* document, std::u32string data) : Node(Type::Text, document), data(std::move(data)) {}
     std::u32string data;
+    // Changing the data as a script does, telling the parent.
+    void set_data(std::u32string d) {
+        data = std::move(d);
+        if (parent()) parent()->children_changed();
+    }
 };
 
 class Comment : public Node {
@@ -155,6 +177,8 @@ public:
     explicit Document(net::Url url) : Node(Type::Document, this), url_(std::move(url)) {}
 
     const net::Url& url() const { return url_; }
+    // history.pushState and fragment navigation change it in place.
+    void set_url(net::Url url) { url_ = std::move(url); }
     Mode mode() const { return mode_; }
     void set_mode(Mode mode) { mode_ = mode; }
 
@@ -178,6 +202,10 @@ public:
         focused_ = element;
         focus_visible_ = element && visible;
     }
+
+    // The Window, for an event's path from the document.
+    EventTarget* window = nullptr;
+    EventTarget* event_parent() override { return window; }
     // The first title element's text, with whitespace stripped and
     // collapsed, as the HTML spec's document.title does.
     std::u32string title() const;

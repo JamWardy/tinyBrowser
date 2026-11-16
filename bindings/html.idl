@@ -1,0 +1,302 @@
+// The HTML Standard's interfaces, as tinybrowser has them.
+
+[Impl=dom::Node]
+interface mixin GlobalEventHandlers {
+  attribute EventHandler onblur;
+  attribute EventHandler onchange;
+  attribute EventHandler onclick;
+  attribute EventHandler ondblclick;
+  attribute EventHandler onfocus;
+  attribute EventHandler oninput;
+  attribute EventHandler oninvalid;
+  attribute EventHandler onkeydown;
+  attribute EventHandler onkeyup;
+  attribute EventHandler onload;
+  attribute EventHandler onmousedown;
+  attribute EventHandler onmouseup;
+  attribute EventHandler onreset;
+  attribute EventHandler onsubmit;
+};
+
+[Impl=dom::Element]
+interface HTMLElement : Element {
+  [Reflect] attribute DOMString title;
+  [Reflect] attribute DOMString lang;
+  [Reflect] attribute DOMString dir;
+  attribute boolean hidden;
+  undefined click();
+  [Reflect=accesskey] attribute DOMString accessKey;
+  attribute long tabIndex;
+  undefined focus(optional any options);
+  undefined blur();
+  attribute DOMString innerText;
+  [SameObject] readonly attribute DOMStringMap dataset;
+};
+HTMLElement includes GlobalEventHandlers;
+
+[Impl=dom::Element]
+interface HTMLAnchorElement : HTMLElement {
+  [Reflect] attribute DOMString target;
+  [Reflect] attribute DOMString download;
+  [Reflect] attribute DOMString rel;
+  [Reflect] attribute DOMString hreflang;
+  [Reflect] attribute DOMString type;
+  attribute DOMString text;
+  stringifier attribute USVString href;
+  readonly attribute USVString origin;
+  readonly attribute USVString protocol;
+  readonly attribute USVString host;
+  readonly attribute USVString hostname;
+  readonly attribute USVString port;
+  readonly attribute USVString pathname;
+  readonly attribute USVString search;
+  readonly attribute USVString hash;
+};
+
+[Impl=dom::Element]
+interface HTMLLabelElement : HTMLElement {
+  readonly attribute HTMLFormElement? form;
+  [Reflect=for] attribute DOMString htmlFor;
+  readonly attribute HTMLElement? control;
+};
+
+[Impl=dom::Element]
+interface HTMLScriptElement : HTMLElement {
+  [ReflectURL] attribute USVString src;
+  [Reflect] attribute DOMString type;
+  [Reflect] attribute boolean noModule;
+  [Reflect] attribute boolean async;
+  [Reflect] attribute boolean defer;
+  attribute DOMString text;
+};
+
+[Impl=dom::Element]
+interface HTMLImageElement : HTMLElement {
+  [Reflect] attribute DOMString alt;
+  [ReflectURL] attribute USVString src;
+};
+
+[Impl=dom::Element]
+interface HTMLTemplateElement : HTMLElement {
+  readonly attribute DocumentFragment content;
+};
+
+[Impl=bindings::DOMStringMap, LegacyOverrideBuiltIns]
+interface DOMStringMap {
+  getter DOMString (DOMString name);
+  setter undefined (DOMString name, DOMString value);
+  deleter undefined (DOMString name);
+};
+
+[Impl=bindings::Window, Global]
+interface Window : EventTarget {
+  readonly attribute Window window;
+  readonly attribute Window self;
+  readonly attribute Document document;
+  attribute DOMString name;
+  [PutForwards=href] readonly attribute Location location;
+  readonly attribute History history;
+  readonly attribute Navigator navigator;
+  readonly attribute Window top;
+  readonly attribute Window? parent;
+  readonly attribute Crypto crypto;
+  readonly attribute double innerWidth;
+  readonly attribute double innerHeight;
+  readonly attribute double scrollX;
+  readonly attribute double scrollY;
+  readonly attribute double pageXOffset;
+  readonly attribute double pageYOffset;
+  readonly attribute double devicePixelRatio;
+  undefined alert(optional DOMString message = "");
+  boolean confirm(optional DOMString message = "");
+  undefined scrollTo(optional any x, optional any y);
+  undefined focus();
+  long setTimeout(any handler, optional long timeout = 0, any... arguments);
+  undefined clearTimeout(optional long id = 0);
+  long setInterval(any handler, optional long timeout = 0, any... arguments);
+  undefined clearInterval(optional long id = 0);
+  undefined queueMicrotask(VoidFunction callback);
+  long requestAnimationFrame(any callback);
+  undefined cancelAnimationFrame(long handle);
+  DOMString btoa(DOMString data);
+  DOMString atob(DOMString data);
+  any structuredClone(any value);
+  Promise<Response> fetch(any input, optional RequestInit init = {});
+  attribute EventHandler onload;
+  attribute EventHandler onpopstate;
+  attribute EventHandler onhashchange;
+  attribute EventHandler onerror;
+  attribute EventHandler onunhandledrejection;
+};
+
+[Impl=bindings::Location]
+interface Location {
+  stringifier attribute USVString href;
+  readonly attribute USVString origin;
+  attribute USVString protocol;
+  attribute USVString host;
+  attribute USVString hostname;
+  attribute USVString port;
+  attribute USVString pathname;
+  attribute USVString search;
+  attribute USVString hash;
+  undefined assign(USVString url);
+  undefined replace(USVString url);
+  undefined reload();
+};
+
+[Impl=bindings::History]
+interface History {
+  readonly attribute unsigned long length;
+  attribute DOMString scrollRestoration;
+  readonly attribute any state;
+  undefined go(optional long delta = 0);
+  undefined back();
+  undefined forward();
+  undefined pushState(any data, DOMString unused, optional USVString? url = null);
+  undefined replaceState(any data, DOMString unused, optional USVString? url = null);
+};
+
+[Impl=bindings::Navigator]
+interface Navigator {
+  readonly attribute DOMString userAgent;
+  readonly attribute DOMString language;
+  readonly attribute sequence<DOMString> languages;
+  readonly attribute boolean onLine;
+  readonly attribute boolean cookieEnabled;
+  readonly attribute DOMString platform;
+};
+
+[Impl=bindings::Crypto]
+interface Crypto {
+  DOMString randomUUID();
+};
+
+namespace console {
+  undefined log(any... data);
+  undefined info(any... data);
+  undefined warn(any... data);
+  undefined error(any... data);
+  undefined debug(any... data);
+  undefined trace(any... data);
+  undefined dir(optional any item);
+  undefined assert(optional boolean condition = false, any... data);
+};
+
+[Impl=bindings::Event]
+interface PopStateEvent : Event {
+  constructor(DOMString type, optional PopStateEventInit eventInitDict = {});
+  readonly attribute any state;
+};
+
+dictionary PopStateEventInit : EventInit {
+  any state = null;
+};
+
+[Impl=bindings::Event]
+interface HashChangeEvent : Event {
+  readonly attribute USVString oldURL;
+  readonly attribute USVString newURL;
+};
+
+[Impl=bindings::Event]
+interface PromiseRejectionEvent : Event {
+  readonly attribute any promise;
+  readonly attribute any reason;
+};
+
+[Impl=bindings::Event]
+interface UIEvent : Event {
+  constructor(DOMString type, optional UIEventInit eventInitDict = {});
+  readonly attribute Window? view;
+  readonly attribute long detail;
+};
+
+dictionary UIEventInit : EventInit {
+  long detail = 0;
+};
+
+dictionary EventModifierInit : UIEventInit {
+  boolean ctrlKey = false;
+  boolean shiftKey = false;
+  boolean altKey = false;
+  boolean metaKey = false;
+};
+
+[Impl=bindings::Event]
+interface MouseEvent : UIEvent {
+  constructor(DOMString type, optional MouseEventInit eventInitDict = {});
+  readonly attribute double screenX;
+  readonly attribute double screenY;
+  readonly attribute double clientX;
+  readonly attribute double clientY;
+  readonly attribute double pageX;
+  readonly attribute double pageY;
+  readonly attribute double x;
+  readonly attribute double y;
+  readonly attribute double offsetX;
+  readonly attribute double offsetY;
+  readonly attribute boolean ctrlKey;
+  readonly attribute boolean shiftKey;
+  readonly attribute boolean altKey;
+  readonly attribute boolean metaKey;
+  readonly attribute short button;
+  readonly attribute unsigned short buttons;
+  readonly attribute EventTarget? relatedTarget;
+  boolean getModifierState(DOMString keyArg);
+};
+
+dictionary MouseEventInit : EventModifierInit {
+  double screenX = 0;
+  double screenY = 0;
+  double clientX = 0;
+  double clientY = 0;
+  short button = 0;
+  unsigned short buttons = 0;
+  EventTarget? relatedTarget = null;
+};
+
+[Impl=bindings::Event]
+interface KeyboardEvent : UIEvent {
+  constructor(DOMString type, optional KeyboardEventInit eventInitDict = {});
+  const unsigned long DOM_KEY_LOCATION_STANDARD = 0;
+  readonly attribute DOMString key;
+  readonly attribute DOMString code;
+  readonly attribute unsigned long location;
+  readonly attribute boolean ctrlKey;
+  readonly attribute boolean shiftKey;
+  readonly attribute boolean altKey;
+  readonly attribute boolean metaKey;
+  readonly attribute boolean repeat;
+  readonly attribute boolean isComposing;
+  boolean getModifierState(DOMString keyArg);
+};
+
+dictionary KeyboardEventInit : EventModifierInit {
+  DOMString key = "";
+  DOMString code = "";
+  boolean repeat = false;
+};
+
+[Impl=bindings::Event]
+interface FocusEvent : UIEvent {
+  constructor(DOMString type, optional FocusEventInit eventInitDict = {});
+  readonly attribute EventTarget? relatedTarget;
+};
+
+dictionary FocusEventInit : UIEventInit {
+  EventTarget? relatedTarget = null;
+};
+
+[Impl=bindings::Event]
+interface InputEvent : UIEvent {
+  constructor(DOMString type, optional InputEventInit eventInitDict = {});
+  readonly attribute DOMString? data;
+  readonly attribute boolean isComposing;
+  readonly attribute DOMString inputType;
+};
+
+dictionary InputEventInit : UIEventInit {
+  DOMString? data = null;
+  DOMString inputType = "";
+};

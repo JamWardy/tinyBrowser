@@ -17,6 +17,7 @@ void Node::insert_before(Node* child, Node* before) {
     auto at = before ? std::find(children_.begin(), children_.end(), before) : children_.end();
     children_.insert(at, child);
     child->parent_ = this;
+    children_changed();
 }
 
 void Node::remove_child(Node* child) {
@@ -24,6 +25,44 @@ void Node::remove_child(Node* child) {
     assert(it != children_.end());
     children_.erase(it);
     child->parent_ = nullptr;
+    children_changed();
+}
+
+void Node::adopt(Document* document) {
+    document_ = document;
+    for (Node* c : children_) c->adopt(document);
+    if (Element* e = as_element(); e && e->shadow_root()) e->shadow_root()->adopt(document);
+}
+
+bool Node::is_connected() const {
+    const Node* n = this;
+    while (n->parent_) n = n->parent_;
+    if (n->type_ == Type::ShadowRoot) return static_cast<const ShadowRoot*>(n)->host()->is_connected();
+    return n->type_ == Type::Document;
+}
+
+EventTarget* Node::event_parent() {
+    if (!parent_) return nullptr;
+    if (parent_->type_ == Type::ShadowRoot) return static_cast<ShadowRoot*>(parent_)->host();
+    return parent_;
+}
+
+void Element::set_attribute(const std::u32string& name, const std::u32string& value) {
+    bool found = false;
+    for (auto& a : attributes_)
+        if (a.ns == Namespace::None && a.local_name == name) {
+            a.value = value;
+            found = true;
+            break;
+        }
+    if (!found) attributes_.push_back({Namespace::None, U"", name, value});
+    attribute_changed(name);
+}
+
+void Element::remove_attribute(const std::u32string& name) {
+    auto before = attributes_.size();
+    std::erase_if(attributes_, [&](const Attribute& a) { return a.ns == Namespace::None && a.local_name == name; });
+    if (attributes_.size() != before) attribute_changed(name);
 }
 
 bool Node::is_inclusive_ancestor_of(const Node* node) const {

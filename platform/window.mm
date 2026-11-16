@@ -27,6 +27,7 @@ NSString* to_ns(const std::u32string& s) { return [NSString stringWithUTF8String
 - (void)pageUpdated;
 - (void)scrollIntoViewFrom:(double)top to:(double)bottom;
 - (double)scrollTop;
+- (void)scrollTo:(double)y;
 @end
 
 @implementation PageView {
@@ -83,6 +84,12 @@ NSString* to_ns(const std::u32string& s) { return [NSString stringWithUTF8String
     return scroll_;
 }
 
+- (void)scrollTo:(double)y {
+    scroll_ = y;
+    [self clampScroll];
+    [self setNeedsDisplay:YES];
+}
+
 - (void)setFrameSize:(NSSize)size {
     [super setFrameSize:size];
     g_page->layout(size.width, size.height);
@@ -135,8 +142,48 @@ NSString* to_ns(const std::u32string& s) { return [NSString stringWithUTF8String
     g_page->mouse_moved(p.x, p.y);
 }
 
+// A key as KeyboardEvent describes it: its key value and its code.
+- (platform::Page::Key)keyFor:(NSEvent*)event {
+    platform::Page::Key k{};
+    NSEventModifierFlags m = event.modifierFlags;
+    k.shift = m & NSEventModifierFlagShift;
+    k.control = m & NSEventModifierFlagControl;
+    k.alt = m & NSEventModifierFlagOption;
+    k.meta = m & NSEventModifierFlagCommand;
+    k.repeat = event.type == NSEventTypeKeyDown && event.isARepeat;
+    static const std::pair<unsigned short, const char16_t*> special[] = {
+        {36, u"Enter"},      {76, u"Enter"},     {48, u"Tab"},       {49, u" "},        {51, u"Backspace"},
+        {53, u"Escape"},     {117, u"Delete"},   {123, u"ArrowLeft"}, {124, u"ArrowRight"}, {125, u"ArrowDown"},
+        {126, u"ArrowUp"},   {115, u"Home"},     {119, u"End"},       {116, u"PageUp"},   {121, u"PageDown"}};
+    static const std::pair<unsigned short, const char16_t*> codes[] = {
+        {36, u"Enter"},      {76, u"NumpadEnter"}, {48, u"Tab"},       {49, u"Space"},    {51, u"Backspace"},
+        {53, u"Escape"},     {117, u"Delete"},     {123, u"ArrowLeft"}, {124, u"ArrowRight"}, {125, u"ArrowDown"},
+        {126, u"ArrowUp"},   {115, u"Home"},       {119, u"End"},       {116, u"PageUp"},   {121, u"PageDown"}};
+    for (auto [code, name] : special)
+        if (event.keyCode == code) k.key = name;
+    for (auto [code, name] : codes)
+        if (event.keyCode == code) k.code = name;
+    if (k.key.empty()) {
+        NSString* chars = event.characters;
+        std::u16string text(chars.length, u'\0');
+        [chars getCharacters:reinterpret_cast<unichar*>(text.data()) range:NSMakeRange(0, chars.length)];
+        k.key = text.empty() ? u"Unidentified" : text;
+        NSString* plain = event.charactersIgnoringModifiers.uppercaseString;
+        if (plain.length == 1) {
+            unichar c = [plain characterAtIndex:0];
+            if (c >= 'A' && c <= 'Z') k.code = u"Key" + std::u16string(1, c);
+            else if (c >= '0' && c <= '9') k.code = u"Digit" + std::u16string(1, c);
+        }
+    }
+    return k;
+}
+
 - (void)keyDown:(NSEvent*)event {
-    [self interpretKeyEvents:@[ event ]];
+    if (g_page->key_event(true, [self keyFor:event])) [self interpretKeyEvents:@[ event ]];
+}
+
+- (void)keyUp:(NSEvent*)event {
+    g_page->key_event(false, [self keyFor:event]);
 }
 
 - (void)goBack:(id)sender {
@@ -273,7 +320,19 @@ void scroll_into_view(double top, double bottom) {
     if (g_window) [(PageView*)g_window.contentView scrollIntoViewFrom:top to:bottom];
 }
 
+void schedule(double delay, std::function<void()> task) {
+    auto* shared = new std::function<void()>(std::move(task));
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, static_cast<int64_t>(delay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        (*shared)();
+        delete shared;
+    });
+}
+
 double scroll_top() { return g_window ? [(PageView*)g_window.contentView scrollTop] : 0; }
+
+void scroll_to(double y) {
+    if (g_window) [(PageView*)g_window.contentView scrollTo:y];
+}
 
 std::u32string clipboard_text() {
     NSString* text = [[NSPasteboard generalPasteboard] stringForType:NSPasteboardTypeString];
@@ -284,6 +343,14 @@ void set_clipboard_text(const std::u32string& text) {
     NSPasteboard* board = [NSPasteboard generalPasteboard];
     [board clearContents];
     [board setString:to_ns(text) forType:NSPasteboardTypeString];
+}
+
+void alert(const std::string& title, const std::string& message) {
+    NSAlert* alert = [NSAlert new];
+    alert.messageText = [NSString stringWithUTF8String:title.c_str()];
+    alert.informativeText = [NSString stringWithUTF8String:message.c_str()];
+    [alert addButtonWithTitle:@"OK"];
+    [alert runModal];
 }
 
 bool confirm(const std::string& title, const std::string& message, const std::string& go_ahead) {

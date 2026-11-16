@@ -1,0 +1,171 @@
+#pragma once
+
+// The objects behind the interfaces that aren't nodes.
+
+#include <functional>
+#include <map>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "bindings/support.h"
+#include "forms/submit.h"
+#include "net/http.h"
+#include "net/url.h"
+
+namespace bindings {
+
+class Page;
+
+// An event (DOM 2.2), with the fields every event interface tinybrowser
+// has needs; `info` says which interface it is.
+class Event : public Owned {
+public:
+    const InterfaceInfo* info = nullptr;
+    std::u16string type;
+    dom::EventTarget* target = nullptr;
+    dom::EventTarget* current_target = nullptr;
+    dom::EventTarget* related_target = nullptr;
+    std::vector<dom::EventTarget*> path;
+    int phase = 0;
+    bool bubbles = false, cancelable = false, composed = false;
+    bool stop_propagation = false, stop_immediate = false, canceled = false;
+    bool in_passive_listener = false, dispatching = false, trusted = false;
+    double time_stamp = 0;
+    // UI events.
+    int32_t detail = 0;
+    double client_x = 0, client_y = 0, screen_x = 0, screen_y = 0, page_x = 0, page_y = 0, offset_x = 0, offset_y = 0;
+    int32_t button = 0, buttons = 0;
+    bool ctrl = false, shift = false, alt = false, meta = false, repeat = false;
+    std::u16string key, code, input_type;
+    std::optional<std::u16string> data;
+    std::u16string old_url, new_url;
+    // Submit, popstate, custom and the rest.
+    dom::Element* submitter = nullptr;
+    FormData* form_data = nullptr;
+    js::Value state = js::Value::null();
+    js::Value detail_value = js::Value::null();
+    js::Value promise, reason;
+
+    void trace(js::Tracer& t) override;
+};
+
+Event* make_event(const InterfaceInfo* info, const std::u16string& type, bool bubbles, bool cancelable);
+
+// The DOM's event dispatch (2.9). What a click activates is the
+// caller's: the activation target's behaviour, run as the spec's
+// dispatch says around the listeners.
+struct Activation {
+    std::function<void(dom::Element&)> pre;       // legacy-pre-activation behaviour
+    std::function<void(dom::Element&)> canceled;  // legacy-canceled-activation behaviour
+    std::function<void(dom::Element&)> behaviour;  // activation behaviour
+    dom::Element* target = nullptr;
+};
+bool dispatch(Event& event, dom::EventTarget& target, Activation* activation = nullptr);
+// Fires a trusted event of a type at a target (DOM's "fire an event").
+bool fire(const std::u16string& type, dom::EventTarget& target, bool bubbles = false, bool cancelable = false);
+
+// The entries a form submits, after its formdata event.
+std::vector<forms::Entry> form_entries(forms::FormElement& form, dom::Element* submitter);
+
+// A live list of nodes: computed again each time it's read.
+class NodeList : public Owned {
+public:
+    std::function<std::vector<dom::Node*>()> nodes;
+    dom::Node* root = nullptr;
+};
+
+class HTMLCollection : public Owned {
+public:
+    std::function<std::vector<dom::Element*>()> elements;
+    forms::SelectElement* select = nullptr;  // an options collection's
+};
+
+class DOMTokenList : public Owned {
+public:
+    dom::Element* element = nullptr;
+    std::u32string attribute;
+    std::vector<std::u16string> tokens() const;
+    void write(const std::vector<std::u16string>& tokens);
+};
+
+class DOMStringMap : public Owned {
+public:
+    dom::Element* element = nullptr;
+};
+
+class ValidityState : public Owned {
+public:
+    forms::Control* control = nullptr;
+};
+
+class FormData : public Owned {
+public:
+    std::vector<std::pair<std::u16string, std::u16string>> entries;
+};
+
+class DOMException : public Owned {
+public:
+    std::u16string name, message;
+};
+
+// ---- The window and its parts ----
+
+class Location : public dom::ScriptWrappable {
+public:
+    Page* page;
+    explicit Location(Page* p) : page(p) {}
+};
+
+class History : public dom::ScriptWrappable {
+public:
+    Page* page;
+    explicit History(Page* p) : page(p) {}
+};
+
+class Navigator : public dom::ScriptWrappable {};
+class Crypto : public dom::ScriptWrappable {};
+
+class Window : public dom::EventTarget {
+public:
+    Page* page = nullptr;
+    std::u16string name;
+};
+
+// ---- URL and fetch ----
+
+class URLSearchParams : public Owned {
+public:
+    std::vector<std::pair<std::u16string, std::u16string>> list;
+    class URL* url = nullptr;  // the URL whose query it is
+    std::u16string serialise() const;
+    void parse(const std::u16string& query);
+    void update();  // into the URL's query
+};
+
+class URL : public Owned {
+public:
+    net::Url url;
+    URLSearchParams* query = nullptr;
+    js::Object* query_wrapper = nullptr;
+    void trace(js::Tracer& t) override { t.mark(query_wrapper); }
+};
+
+class Headers : public Owned {
+public:
+    std::vector<std::pair<std::u16string, std::u16string>> list;  // names lowercased
+    void append(const std::u16string& name, const std::u16string& value);
+};
+
+class Response : public Owned {
+public:
+    int status = 0;
+    std::u16string status_text, url;
+    bool redirected = false, body_used = false;
+    std::string body;
+    Headers* headers = nullptr;
+    js::Object* headers_wrapper = nullptr;
+    void trace(js::Tracer& t) override { t.mark(headers_wrapper); }
+};
+
+}  // namespace bindings

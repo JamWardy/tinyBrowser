@@ -3,6 +3,7 @@
 // What the rest of tinybrowser needs from macOS, in plain C++. Only
 // platform/*.mm include Cocoa.
 
+#include <functional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -47,6 +48,13 @@ public:
     // its own with it, such as a textarea.
     virtual bool wheel(double x, double y, double dy) = 0;
 
+    // A key going down or up, before Cocoa's text input sees it: false
+    // if the page cancelled it, which stops the typing it would do.
+    struct Key {
+        std::u16string key, code;
+        bool shift, control, alt, meta, repeat;
+    };
+    virtual bool key_event(bool down, const Key& key) = 0;
     // Typing, as Cocoa's text input gives it: text to insert, or a
     // standard command such as "moveLeft:" or "copy:".
     virtual void insert_text(const std::u32string& text) = 0;
@@ -68,10 +76,16 @@ void page_changed();
 // The same page has changed: lays it out again and redraws, keeping
 // the scroll position.
 void page_updated();
+// Runs a function on the main thread's run loop after a delay, in
+// seconds; the event loop's tasks and timers run this way.
+void schedule(double delay, std::function<void()> task);
+
 // Scrolls the window so this part of the page is in view.
 void scroll_into_view(double top, double bottom);
 // The page's y at the window's top.
 double scroll_top();
+// Scrolls the window so the page's y is at its top, as far as it can.
+void scroll_to(double y);
 
 std::u32string clipboard_text();
 void set_clipboard_text(const std::u32string& text);
@@ -79,5 +93,7 @@ void set_clipboard_text(const std::u32string& text);
 // Asks the user, with a button to go ahead and one to cancel: true to
 // go ahead.
 bool confirm(const std::string& title, const std::string& message, const std::string& go_ahead);
+// A message with an OK button, as window.alert shows it.
+void alert(const std::string& title, const std::string& message);
 
 }  // namespace platform

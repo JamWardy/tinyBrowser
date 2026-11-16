@@ -1,0 +1,265 @@
+// The DOM Standard's interfaces, as tinybrowser has them.
+
+[Impl=dom::EventTarget]
+interface EventTarget {
+  constructor();
+  undefined addEventListener(DOMString type, EventListener? callback, optional any options);
+  undefined removeEventListener(DOMString type, EventListener? callback, optional any options);
+  boolean dispatchEvent(Event event);
+};
+
+callback interface EventListener {
+  undefined handleEvent(Event event);
+};
+
+callback EventHandlerNonNull = any (Event event);
+typedef EventHandlerNonNull? EventHandler;
+callback VoidFunction = undefined ();
+
+[Impl=bindings::Event]
+interface Event {
+  constructor(DOMString type, optional EventInit eventInitDict = {});
+  readonly attribute DOMString type;
+  readonly attribute EventTarget? target;
+  readonly attribute EventTarget? srcElement;
+  readonly attribute EventTarget? currentTarget;
+  sequence<EventTarget> composedPath();
+  const unsigned short NONE = 0;
+  const unsigned short CAPTURING_PHASE = 1;
+  const unsigned short AT_TARGET = 2;
+  const unsigned short BUBBLING_PHASE = 3;
+  readonly attribute unsigned short eventPhase;
+  undefined stopPropagation();
+  attribute boolean cancelBubble;
+  undefined stopImmediatePropagation();
+  readonly attribute boolean bubbles;
+  readonly attribute boolean cancelable;
+  attribute boolean returnValue;
+  undefined preventDefault();
+  readonly attribute boolean defaultPrevented;
+  readonly attribute boolean composed;
+  readonly attribute boolean isTrusted;
+  readonly attribute DOMHighResTimeStamp timeStamp;
+};
+
+dictionary EventInit {
+  boolean bubbles = false;
+  boolean cancelable = false;
+  boolean composed = false;
+};
+
+[Impl=bindings::Event]
+interface CustomEvent : Event {
+  constructor(DOMString type, optional CustomEventInit eventInitDict = {});
+  readonly attribute any detail;
+};
+
+dictionary CustomEventInit : EventInit {
+  any detail = null;
+};
+
+[Impl=dom::Node]
+interface Node : EventTarget {
+  const unsigned short ELEMENT_NODE = 1;
+  const unsigned short ATTRIBUTE_NODE = 2;
+  const unsigned short TEXT_NODE = 3;
+  const unsigned short CDATA_SECTION_NODE = 4;
+  const unsigned short PROCESSING_INSTRUCTION_NODE = 7;
+  const unsigned short COMMENT_NODE = 8;
+  const unsigned short DOCUMENT_NODE = 9;
+  const unsigned short DOCUMENT_TYPE_NODE = 10;
+  const unsigned short DOCUMENT_FRAGMENT_NODE = 11;
+  readonly attribute unsigned short nodeType;
+  readonly attribute DOMString nodeName;
+  readonly attribute USVString baseURI;
+  readonly attribute boolean isConnected;
+  readonly attribute Document? ownerDocument;
+  Node getRootNode();
+  readonly attribute Node? parentNode;
+  readonly attribute Element? parentElement;
+  boolean hasChildNodes();
+  readonly attribute NodeList childNodes;
+  readonly attribute Node? firstChild;
+  readonly attribute Node? lastChild;
+  readonly attribute Node? previousSibling;
+  readonly attribute Node? nextSibling;
+  attribute DOMString? nodeValue;
+  attribute DOMString? textContent;
+  undefined normalize();
+  Node cloneNode(optional boolean deep = false);
+  boolean isEqualNode(Node? otherNode);
+  boolean isSameNode(Node? otherNode);
+  boolean contains(Node? other);
+  Node insertBefore(Node node, Node? child);
+  Node appendChild(Node node);
+  Node replaceChild(Node node, Node child);
+  Node removeChild(Node child);
+};
+
+[Impl=dom::Node]
+interface mixin ParentNode {
+  readonly attribute HTMLCollection children;
+  readonly attribute Element? firstElementChild;
+  readonly attribute Element? lastElementChild;
+  readonly attribute unsigned long childElementCount;
+  undefined prepend((Node or DOMString)... nodes);
+  undefined append((Node or DOMString)... nodes);
+  undefined replaceChildren((Node or DOMString)... nodes);
+  Element? querySelector(DOMString selectors);
+  NodeList querySelectorAll(DOMString selectors);
+};
+
+[Impl=dom::Node]
+interface mixin NonElementParentNode {
+  Element? getElementById(DOMString elementId);
+};
+
+[Impl=dom::Node]
+interface mixin ChildNode {
+  undefined before((Node or DOMString)... nodes);
+  undefined after((Node or DOMString)... nodes);
+  undefined replaceWith((Node or DOMString)... nodes);
+  undefined remove();
+};
+
+[Impl=dom::Node]
+interface mixin NonDocumentTypeChildNode {
+  readonly attribute Element? previousElementSibling;
+  readonly attribute Element? nextElementSibling;
+};
+
+[Impl=dom::Document]
+interface Document : Node {
+  constructor();
+  readonly attribute USVString URL;
+  readonly attribute USVString documentURI;
+  readonly attribute DOMString compatMode;
+  readonly attribute DOMString characterSet;
+  readonly attribute DOMString contentType;
+  readonly attribute Element? documentElement;
+  HTMLCollection getElementsByTagName(DOMString qualifiedName);
+  HTMLCollection getElementsByClassName(DOMString classNames);
+  Element createElement(DOMString localName, optional any options);
+  Element createElementNS(DOMString? namespace, DOMString qualifiedName);
+  DocumentFragment createDocumentFragment();
+  Text createTextNode(DOMString data);
+  Comment createComment(DOMString data);
+  Node importNode(Node node, optional boolean deep = false);
+  Node adoptNode(Node node);
+  [PutForwards=href] readonly attribute Location? location;
+  attribute DOMString title;
+  attribute HTMLElement? body;
+  readonly attribute HTMLElement? head;
+  readonly attribute HTMLCollection forms;
+  readonly attribute DOMString readyState;
+  readonly attribute DOMString visibilityState;
+  readonly attribute boolean hidden;
+  readonly attribute Element? activeElement;
+  readonly attribute Window? defaultView;
+  boolean hasFocus();
+  attribute EventHandler onreadystatechange;
+  attribute EventHandler onvisibilitychange;
+};
+Document includes NonElementParentNode;
+Document includes ParentNode;
+
+[Impl=dom::DocumentFragment]
+interface DocumentFragment : Node {
+  constructor();
+};
+DocumentFragment includes NonElementParentNode;
+DocumentFragment includes ParentNode;
+
+[Impl=dom::DocumentType]
+interface DocumentType : Node {
+  readonly attribute DOMString name;
+  readonly attribute DOMString publicId;
+  readonly attribute DOMString systemId;
+};
+DocumentType includes ChildNode;
+
+[Impl=dom::Element]
+interface Element : Node {
+  readonly attribute DOMString? namespaceURI;
+  readonly attribute DOMString? prefix;
+  readonly attribute DOMString localName;
+  readonly attribute DOMString tagName;
+  [Reflect] attribute DOMString id;
+  [Reflect=class] attribute DOMString className;
+  [PutForwards=value] readonly attribute DOMTokenList classList;
+  boolean hasAttributes();
+  sequence<DOMString> getAttributeNames();
+  DOMString? getAttribute(DOMString qualifiedName);
+  undefined setAttribute(DOMString qualifiedName, DOMString value);
+  undefined removeAttribute(DOMString qualifiedName);
+  boolean toggleAttribute(DOMString qualifiedName, optional boolean force);
+  boolean hasAttribute(DOMString qualifiedName);
+  Element? closest(DOMString selectors);
+  boolean matches(DOMString selectors);
+  boolean webkitMatchesSelector(DOMString selectors);
+  HTMLCollection getElementsByTagName(DOMString qualifiedName);
+  HTMLCollection getElementsByClassName(DOMString classNames);
+  Element? insertAdjacentElement(DOMString where, Element element);
+  undefined insertAdjacentText(DOMString where, DOMString data);
+  undefined insertAdjacentHTML(DOMString position, DOMString string);
+  attribute DOMString innerHTML;
+  attribute DOMString outerHTML;
+};
+Element includes ParentNode;
+Element includes ChildNode;
+Element includes NonDocumentTypeChildNode;
+
+[Impl=dom::Node]
+interface CharacterData : Node {
+  attribute DOMString data;
+  readonly attribute unsigned long length;
+  undefined appendData(DOMString data);
+};
+CharacterData includes ChildNode;
+CharacterData includes NonDocumentTypeChildNode;
+
+[Impl=dom::Text]
+interface Text : CharacterData {
+  constructor(optional DOMString data = "");
+  readonly attribute DOMString wholeText;
+};
+
+[Impl=dom::Comment]
+interface Comment : CharacterData {
+  constructor(optional DOMString data = "");
+};
+
+[Impl=bindings::NodeList]
+interface NodeList {
+  getter Node? item(unsigned long index);
+  readonly attribute unsigned long length;
+  iterable<Node>;
+};
+
+[Impl=bindings::HTMLCollection, LegacyUnenumerableNamedProperties]
+interface HTMLCollection {
+  readonly attribute unsigned long length;
+  getter Element? item(unsigned long index);
+  getter Element? namedItem(DOMString name);
+};
+
+[Impl=bindings::DOMTokenList]
+interface DOMTokenList {
+  readonly attribute unsigned long length;
+  getter DOMString? item(unsigned long index);
+  boolean contains(DOMString token);
+  undefined add(DOMString... tokens);
+  undefined remove(DOMString... tokens);
+  boolean toggle(DOMString token, optional boolean force);
+  boolean replace(DOMString token, DOMString newToken);
+  stringifier attribute DOMString value;
+  iterable<DOMString>;
+};
+
+[Impl=bindings::DOMException]
+interface DOMException {
+  constructor(optional DOMString message = "", optional DOMString name = "Error");
+  readonly attribute DOMString name;
+  readonly attribute DOMString message;
+  readonly attribute unsigned short code;
+};

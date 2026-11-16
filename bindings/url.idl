@@ -1,0 +1,73 @@
+// The URL Standard's and Fetch's interfaces.
+
+[Impl=bindings::URL]
+interface URL {
+  constructor(USVString url, optional USVString base);
+  static URL? parse(USVString url, optional USVString base);
+  static boolean canParse(USVString url, optional USVString base);
+  stringifier attribute USVString href;
+  readonly attribute USVString origin;
+  attribute USVString protocol;
+  attribute USVString username;
+  attribute USVString password;
+  attribute USVString host;
+  attribute USVString hostname;
+  attribute USVString port;
+  attribute USVString pathname;
+  attribute USVString search;
+  [SameObject] readonly attribute URLSearchParams searchParams;
+  attribute USVString hash;
+  USVString toJSON();
+};
+
+[Impl=bindings::URLSearchParams]
+interface URLSearchParams {
+  constructor(optional any init = "");
+  readonly attribute unsigned long size;
+  undefined append(USVString name, USVString value);
+  undefined delete(USVString name, optional USVString value);
+  USVString? get(USVString name);
+  sequence<USVString> getAll(USVString name);
+  boolean has(USVString name, optional USVString value);
+  undefined set(USVString name, USVString value);
+  undefined sort();
+  iterable<USVString, USVString>;
+  stringifier;
+};
+
+[Impl=bindings::Headers]
+interface Headers {
+  constructor(optional any init);
+  undefined append(ByteString name, ByteString value);
+  undefined delete(ByteString name);
+  ByteString? get(ByteString name);
+  boolean has(ByteString name);
+  undefined set(ByteString name, ByteString value);
+  iterable<ByteString, ByteString>;
+};
+
+dictionary RequestInit {
+  ByteString method;
+  any headers;
+  any body;
+  DOMString mode;
+  DOMString credentials;
+  DOMString cache;
+  DOMString redirect;
+  any signal;
+};
+
+[Impl=bindings::Response]
+interface Response {
+  readonly attribute DOMString type;
+  readonly attribute USVString url;
+  readonly attribute boolean redirected;
+  readonly attribute unsigned short status;
+  readonly attribute boolean ok;
+  readonly attribute ByteString statusText;
+  [SameObject] readonly attribute Headers headers;
+  readonly attribute boolean bodyUsed;
+  Promise<USVString> text();
+  Promise<any> json();
+  Response clone();
+};

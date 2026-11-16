@@ -22,10 +22,9 @@ std::vector<Entry> entry_list(const FormElement& form, const dom::Element* submi
 // The request submitting the form makes, or nullopt where it navigates
 // nowhere: a bad action URL, or method=dialog.
 std::optional<net::Request> submission_request(const FormElement& form, const dom::Element* submitter);
-
-// The form's first control that fails validation, as interactive
-// validation finds it, after marking every control's user validity.
-Control* first_invalid(const FormElement& form);
+// The same, with an entry list already constructed.
+std::optional<net::Request> submission_request(const FormElement& form, const dom::Element* submitter,
+                                               std::vector<Entry> entries);
 
 // Runs the reset algorithm of each of the form's controls.
 void reset_form(const FormElement& form);

@@ -266,12 +266,27 @@ dom::Document::Mode doctype_mode(const Doctype& d) {
 
 class TreeBuilder {
 public:
-    TreeBuilder(dom::Document& document, Tokeniser& tokeniser)
-        : doc_(document), tokeniser_(tokeniser) {}
+    TreeBuilder(dom::Document& document, Tokeniser& tokeniser, ParseHooks* hooks = nullptr)
+        : doc_(document), tokeniser_(tokeniser), hooks_(hooks), scripting_(hooks != nullptr) {}
+
+    // The fragment case (13.4): parsing as if inside a context element.
+    void start_fragment(Element* context, Element* root) {
+        context_ = context;
+        scripting_ = true;
+        open_.push_back(root);
+        if (context->is_html(U"template")) template_modes_.push_back(Mode::InTemplate);
+        reset_insertion_mode();
+        for (dom::Node* n = context; n; n = n->parent())
+            if (Element* e = n->as_element(); e && e->is_html(U"form")) {
+                form_ = e;
+                break;
+            }
+    }
 
     void run() {
         while (!stopped_) {
-            tokeniser_.set_in_foreign_content(!open_.empty() && open_.back()->ns() != Namespace::Html);
+            Element* adjusted = adjusted_current();
+            tokeniser_.set_in_foreign_content(adjusted && adjusted->ns() != Namespace::Html);
             Token token = tokeniser_.next();
             bool eof = is_eof(token);
             dispatch(token);
@@ -326,7 +341,7 @@ private:
             skip_next_newline_ = false;
             if (auto* c = as_char(token); c && c->c == '\n') return;
         }
-        Element* node = open_.empty() ? nullptr : open_.back();
+        Element* node = adjusted_current();
         auto* start = as_start(token);
         if (!node || node->ns() == Namespace::Html ||
             (is_mathml_text_integration_point(node) && start && start->name != U"mglyph" &&
@@ -372,6 +387,13 @@ private:
     // ---- Creating and inserting nodes ----------------------------------
 
     Element* current() const { return open_.back(); }
+    // The adjusted current node: the context element when parsing a
+    // fragment with only the root open.
+    Element* adjusted_current() const {
+        if (open_.empty()) return nullptr;
+        if (context_ && open_.size() == 1) return context_;
+        return open_.back();
+    }
 
     Location appropriate_place(dom::Node* override_target = nullptr) {
         Location location{override_target ? override_target : current(), nullptr};
@@ -404,6 +426,7 @@ private:
     Element* create_element(const std::u32string& name, Namespace ns, std::vector<dom::Attribute> attributes) {
         Element* element = forms::create_element(doc_, ns, name);
         for (auto& a : attributes) element->append_attribute(std::move(a));
+        forms::element_created(*element);
         // A form control the parser makes inside a form belongs to it,
         // unless a form attribute says otherwise.
         if (auto* control = dynamic_cast<forms::Control*>(element);
@@ -571,6 +594,7 @@ private:
         for (int i = static_cast<int>(open_.size()) - 1; i >= 0; i--) {
             Element* node = open_[i];
             bool last = i == 0;
+            if (last && context_) node = context_;
             if ((node->is_html(U"td") || node->is_html(U"th")) && !last) {
                 mode_ = Mode::InCell;
             } else if (node->is_html(U"tr")) {
@@ -817,8 +841,8 @@ private:
             return;
         }
         if (start_is(t, {U"title"})) return parse_text_only_element(*as_start(t), Tokeniser::State::Rcdata);
-        // Scripting is disabled, so noscript is parsed as markup.
-        if (start_is(t, {U"noframes", U"style"}))
+        // With scripting, noscript's contents are text.
+        if (start_is(t, {U"noframes", U"style"}) || (scripting_ && start_is(t, {U"noscript"})))
             return parse_text_only_element(*as_start(t), Tokeniser::State::Rawtext);
         if (start_is(t, {U"noscript"})) {
             insert_html_element(*as_start(t));
@@ -1116,7 +1140,7 @@ private:
             frameset_ok_ = false;
             return parse_text_only_element(s, Tokeniser::State::Rawtext);
         }
-        if (n == U"noembed") return parse_text_only_element(s, Tokeniser::State::Rawtext);
+        if (n == U"noembed" || (n == U"noscript" && scripting_)) return parse_text_only_element(s, Tokeniser::State::Rawtext);
         if (n == U"select") {
             if (has_in_scope(U"select")) {
                 pop_until(U"select");
@@ -1266,9 +1290,11 @@ private:
             mode_ = original_mode_;
             return reprocess(t);
         }
-        // Any end tag, script's included, as no script runs.
+        // A script's end tag: the script runs here, if there are hooks.
+        Element* element = current();
         pop();
         mode_ = original_mode_;
+        if (hooks_ && element->is_html(U"script") && end_is(t, {U"script"})) hooks_->script_end_tag(*element);
     }
 
     void in_table(Token& t) {
@@ -1691,6 +1717,9 @@ private:
 
     dom::Document& doc_;
     Tokeniser& tokeniser_;
+    ParseHooks* hooks_ = nullptr;
+    bool scripting_ = false;
+    Element* context_ = nullptr;
     Mode mode_ = Mode::Initial;
     Mode original_mode_ = Mode::Initial;
     std::vector<Mode> template_modes_;
@@ -1707,11 +1736,36 @@ private:
 
 }  // namespace
 
-std::unique_ptr<dom::Document> parse(std::u32string input, net::Url url) {
+std::unique_ptr<dom::Document> parse(std::u32string input, net::Url url, ParseHooks* hooks) {
     auto document = std::make_unique<dom::Document>(std::move(url));
+    if (hooks) hooks->document_created(*document);
     Tokeniser tokeniser(std::move(input));
-    TreeBuilder(*document, tokeniser).run();
+    TreeBuilder(*document, tokeniser, hooks).run();
     return document;
+}
+
+std::vector<dom::Node*> parse_fragment(dom::Element& context, std::u32string input) {
+    // A document of its own, in the context's quirks mode; the nodes are
+    // then moved to the context's document's arena by adopting them.
+    dom::Document& owner = context.document();
+    Tokeniser tokeniser(std::move(input));
+    const auto& n = context.local_name();
+    if (context.ns() == Namespace::Html) {
+        if (n == U"title" || n == U"textarea") tokeniser.set_state(Tokeniser::State::Rcdata);
+        else if (n == U"style" || n == U"xmp" || n == U"iframe" || n == U"noembed" || n == U"noframes" || n == U"noscript")
+            tokeniser.set_state(Tokeniser::State::Rawtext);
+        else if (n == U"script") tokeniser.set_state(Tokeniser::State::ScriptData);
+        else if (n == U"plaintext") tokeniser.set_state(Tokeniser::State::Plaintext);
+    }
+    // The nodes are made in the context's own document, under a root
+    // that isn't in its tree.
+    Element* root = forms::create_element(owner, Namespace::Html, U"html");
+    TreeBuilder builder(owner, tokeniser);
+    builder.start_fragment(&context, root);
+    builder.run();
+    std::vector<dom::Node*> out(root->children().begin(), root->children().end());
+    for (dom::Node* child : out) root->remove_child(child);
+    return out;
 }
 
 }  // namespace html

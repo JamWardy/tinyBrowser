@@ -20,9 +20,10 @@ struct Validity {
     bool range_overflow = false;
     bool step_mismatch = false;
     bool bad_input = false;
+    bool custom_error = false;
     bool valid() const {
         return !value_missing && !type_mismatch && !too_long && !too_short && !range_underflow &&
-               !range_overflow && !step_mismatch && !bad_input;
+               !range_overflow && !step_mismatch && !bad_input && !custom_error;
     }
 };
 

@@ -144,7 +144,11 @@ std::vector<Entry> entry_list(const FormElement& form, const dom::Element* submi
 }
 
 std::optional<net::Request> submission_request(const FormElement& form, const dom::Element* submitter) {
-    std::vector<Entry> entries = entry_list(form, submitter);
+    return submission_request(form, submitter, entry_list(form, submitter));
+}
+
+std::optional<net::Request> submission_request(const FormElement& form, const dom::Element* submitter,
+                                               std::vector<Entry> entries) {
     for (Entry& e : entries) {
         e.name = crlf(e.name);
         e.value = crlf(e.value);
@@ -190,15 +194,6 @@ std::optional<net::Request> submission_request(const FormElement& form, const do
     request.headers.push_back({"Content-Type", type});
     request.body = std::move(body);
     return request;
-}
-
-Control* first_invalid(const FormElement& form) {
-    Control* first = nullptr;
-    for (Control* control : listed_elements(form)) {
-        control->user_validity = true;
-        if (!first && is_candidate(*control) && !validity(*control).valid()) first = control;
-    }
-    return first;
 }
 
 void reset_form(const FormElement& form) {

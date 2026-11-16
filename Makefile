@@ -19,6 +19,8 @@ SRCS = main.cpp \
        js/builtins/core.cpp js/builtins/number.cpp js/builtins/string.cpp js/builtins/array.cpp \
        js/builtins/collections.cpp js/builtins/promise.cpp js/builtins/json.cpp js/builtins/date.cpp \
        js/builtins/regexp.cpp \
+       bindings/support.cpp bindings/page.cpp bindings/events.cpp bindings/dom_impl.cpp bindings/html_impl.cpp \
+       bindings/window.cpp build/bindings/generated.cpp \
        css/tokeniser.cpp css/parser.cpp css/selectors.cpp css/properties.cpp \
        css/cascade.cpp css/hints.cpp css/grid_values.cpp \
        layout/box_tree.cpp layout/layout.cpp layout/flex.cpp layout/grid.cpp layout/table.cpp layout/hit_test.cpp \
@@ -50,6 +52,15 @@ build/css/html_css.inc: css/html.css
 	{ printf 'UR"css('; cat $<; printf ')css"\n'; } > $@
 
 build/css/cascade.o: build/css/html_css.inc
+
+# The DOM's bindings, written from the IDL; generate.py leaves the files
+# alone when they come out the same, so nothing rebuilds needlessly.
+IDL = $(wildcard bindings/*.idl)
+build/bindings/impl.h build/bindings/generated.cpp: $(IDL) bindings/generate.py
+	python3 bindings/generate.py $(IDL)
+	@touch build/bindings/impl.h build/bindings/generated.cpp
+
+$(filter build/bindings/%.o build/build/%.o build/main.o,$(OBJS)): build/bindings/impl.h
 
 clean:
 	rm -rf build tinybrowser

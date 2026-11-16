@@ -137,12 +137,17 @@ dom::Element* create_element(dom::Document& document, dom::Namespace ns, const s
     return document.create<dom::Element>(ns, name);
 }
 
+void element_created(dom::Element& e) {
+    if (auto* control = dynamic_cast<Control*>(&e)) {
+        control->build_shadow_tree();
+        control->reset();
+    }
+}
+
 void prepare(dom::Document& document) {
     each_element(document, [](dom::Element& e) {
-        if (auto* control = dynamic_cast<Control*>(&e)) {
-            control->build_shadow_tree();
-            control->reset();
-        }
+        if (auto* textarea = dynamic_cast<TextAreaElement*>(&e)) textarea->children_changed();
+        if (auto* select = dynamic_cast<SelectElement*>(&e)) select->children_changed();
     });
 }
 
@@ -165,7 +170,7 @@ const std::u32string& TextControl::text() const {
 
 void TextControl::set_text(std::u32string text, bool by_user) {
     if (text_) text_->data = std::move(text);
-    if (by_user) edited_by_user_ = true;
+    if (by_user) edited_by_user_ = dirty_value_ = true;
 }
 
 void TextControl::set_text_by_user(std::u32string text) { set_text(std::move(text), true); }
@@ -174,7 +179,16 @@ bool TextControl::placeholder_shown() const { return has_attribute(U"placeholder
 
 bool TextControl::read_only() const { return has_attribute(U"readonly"); }
 
+void TextControl::clear_shadow() {
+    if (dom::ShadowRoot* root = shadow_root())
+        while (!root->children().empty()) root->remove_child(root->children().back());
+    inner_editor_ = nullptr;
+    text_ = nullptr;
+}
+
 void TextControl::build_editor() {
+    std::u32string kept = text();
+    clear_shadow();
     dom::ShadowRoot* root = attach_shadow();
     dom::Document& doc = document();
     if (auto placeholder = attribute(U"placeholder")) {
@@ -184,7 +198,7 @@ void TextControl::build_editor() {
         root->append_child(div);
     }
     inner_editor_ = new_div(doc, U"-internal-inner-editor");
-    text_ = doc.create<dom::Text>(U"");
+    text_ = doc.create<dom::Text>(kept);
     inner_editor_->append_child(text_);
     root->append_child(inner_editor_);
 }
@@ -238,20 +252,25 @@ std::u32string InputElement::value() const {
 
 bool InputElement::bad_input() const { return type_ == InputType::Number && !text().empty() && !parse_number(text()); }
 
-void InputElement::set_checked_by_user(bool checked) {
+void InputElement::set_checked(bool checked) {
     checked_ = checked;
     dirty_checkedness_ = true;
     if (type_ != InputType::Radio || !checked) return;
-    // The rest of its group: radios with the same form owner and name.
+    for (InputElement* other : radio_group())
+        if (other != this) other->checked_ = false;
+}
+
+std::vector<InputElement*> InputElement::radio_group() {
     auto name = attribute(U"name");
-    if (!name || name->empty()) return;
+    if (type_ != InputType::Radio || !name || name->empty()) return {this};
+    std::vector<InputElement*> group;
     FormElement* owner = form_owner();
     each_element(root_of(*this), [&](dom::Element& e) {
         auto* other = dynamic_cast<InputElement*>(&e);
-        if (other && other != this && other->type_ == InputType::Radio && other->form_owner() == owner &&
-            other->attribute(U"name") == name)
-            other->checked_ = false;
+        if (other && other->type_ == InputType::Radio && other->form_owner() == owner && other->attribute(U"name") == name)
+            group.push_back(other);
     });
+    return group;
 }
 
 void InputElement::build_shadow_tree() {
@@ -270,6 +289,7 @@ void InputElement::build_shadow_tree() {
     if (is_text_field()) {
         build_editor();
     } else if (is_button()) {
+        clear_shadow();
         // Its label: the value, or Chrome's default label.
         std::u32string label = attribute(U"value").value_or(type_ == InputType::Submit  ? U"Submit"
                                                             : type_ == InputType::Reset ? U"Reset"
@@ -278,8 +298,42 @@ void InputElement::build_shadow_tree() {
     }
 }
 
+void InputElement::attribute_changed(const std::u32string& name) {
+    if (name == U"type" || name == U"placeholder" || (is_button() && name == U"value")) {
+        // A new type keeps what was typed, sanitised for it.
+        std::u32string kept = text();
+        bool was_text_field = is_text_field();
+        build_shadow_tree();
+        if (is_text_field()) {
+            if (was_text_field && edited_by_user()) set_text(sanitise(kept), false);
+            else set_text(sanitise(attribute(U"value").value_or(U"")), false);
+        }
+        return;
+    }
+    if (name == U"value" && !dirty_value_) set_text(sanitise(attribute(U"value").value_or(U"")), false);
+    if (name == U"checked" && !dirty_checkedness_) checked_ = has_attribute(U"checked");
+}
+
+void InputElement::set_value(std::u16string value) {
+    std::u32string v;
+    for (size_t i = 0; i < value.size(); i++) {
+        char32_t c = value[i];
+        if (c >= 0xD800 && c <= 0xDBFF && i + 1 < value.size() && value[i + 1] >= 0xDC00 && value[i + 1] <= 0xDFFF)
+            c = 0x10000 + ((c - 0xD800) << 10) + (value[++i] - 0xDC00);
+        v += c;
+    }
+    if (is_text_field()) {
+        set_text(sanitise(v), false);
+        dirty_value_ = true;
+        selection = {text().size(), text().size()};
+    } else {
+        set_attribute(U"value", v);
+    }
+}
+
 void InputElement::reset() {
     Control::reset();
+    dirty_value_ = edited_by_user_ = false;
     set_text(sanitise(attribute(U"value").value_or(U"")), false);
     selection = {};
     checked_ = has_attribute(U"checked");
@@ -292,8 +346,25 @@ void TextAreaElement::build_shadow_tree() { build_editor(); }
 
 void TextAreaElement::reset() {
     Control::reset();
+    dirty_value_ = edited_by_user_ = false;
     set_text(normalise_newlines(text_content(*this)), false);
     selection = {};
+}
+
+// The children changed steps: the raw value follows the text content
+// until it's dirty.
+void TextAreaElement::children_changed() {
+    if (!dirty_value_ && inner_editor()) set_text(normalise_newlines(text_content(*this)), false);
+}
+
+void TextAreaElement::attribute_changed(const std::u32string& name) {
+    if (name == U"placeholder") build_editor();
+}
+
+void TextAreaElement::set_value(std::u32string value) {
+    set_text(normalise_newlines(value), false);
+    dirty_value_ = true;
+    selection = {text().size(), text().size()};
 }
 
 // ---- OptionElement and SelectElement ----
@@ -306,6 +377,31 @@ std::u32string OptionElement::value() const {
 std::u32string OptionElement::label() const {
     if (auto v = attribute(U"label"); v && !v->empty()) return *v;
     return strip_and_collapse(text_content(*this));
+}
+
+SelectElement* OptionElement::select() const {
+    dom::Node* p = parent();
+    if (p && p->as_element() && p->as_element()->is_html(U"optgroup")) p = p->parent();
+    return dynamic_cast<SelectElement*>(p);
+}
+
+void OptionElement::attribute_changed(const std::u32string& name) {
+    if (name == U"selected" && !dirty) {
+        selected = has_attribute(U"selected");
+        if (SelectElement* s = select()) {
+            if (selected && !s->multiple())
+                for (OptionElement* o : s->options())
+                    if (o != this) o->selected = false;
+            s->update_selectedness();
+            s->update_label();
+        }
+    }
+    if (name == U"label" || name == U"value")
+        if (SelectElement* s = select()) s->update_label();
+}
+
+void OptionElement::children_changed() {
+    if (SelectElement* s = select()) s->update_label();
 }
 
 bool OptionElement::disabled() const {
@@ -385,6 +481,17 @@ void SelectElement::build_shadow_tree() {
     label_ = document().create<dom::Text>(U"");
     inner->append_child(label_);
     attach_shadow()->append_child(inner);
+}
+
+// The selectedness setting algorithm runs when options come and go.
+void SelectElement::children_changed() {
+    for (OptionElement* o : options())
+        if (!o->dirty && o->has_attribute(U"selected") && !o->selected && !multiple()) {
+            for (OptionElement* other : options()) other->selected = false;
+            o->selected = true;
+        }
+    update_selectedness();
+    update_label();
 }
 
 void SelectElement::reset() {
