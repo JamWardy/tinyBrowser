@@ -36,8 +36,24 @@ public:
     virtual void layout(double width, double height) = 0;
     virtual double height() const = 0;
     virtual const paint::DisplayList& display_list() const = 0;
-    // A click, at a point on the page (scrolling already added).
-    virtual void click(double x, double y) = 0;
+
+    // The mouse, at points on the page (scrolling already added).
+    // clicks is 2 for a double click, 3 for a triple.
+    virtual void mouse_down(double x, double y, int clicks, bool shift) = 0;
+    virtual void mouse_dragged(double x, double y) = 0;
+    virtual void mouse_up(double x, double y) = 0;
+    virtual void mouse_moved(double x, double y) = 0;
+    // The wheel over a point: true if the page scrolled something of
+    // its own with it, such as a textarea.
+    virtual bool wheel(double x, double y, double dy) = 0;
+
+    // Typing, as Cocoa's text input gives it: text to insert, or a
+    // standard command such as "moveLeft:" or "copy:".
+    virtual void insert_text(const std::u32string& text) = 0;
+    virtual void command(const std::string& name) = 0;
+
+    // Half a second has passed: the caret blinks.
+    virtual void blink() = 0;
     virtual void back() = 0;
 };
 
@@ -46,8 +62,22 @@ void run(Page& page);
 
 void set_title(const std::string& title);
 
-// The page has changed: lays it out again at the window's size, scrolls
-// to the top and redraws.
+// A new page: lays it out at the window's size, scrolls to the top and
+// redraws.
 void page_changed();
+// The same page has changed: lays it out again and redraws, keeping
+// the scroll position.
+void page_updated();
+// Scrolls the window so this part of the page is in view.
+void scroll_into_view(double top, double bottom);
+// The page's y at the window's top.
+double scroll_top();
+
+std::u32string clipboard_text();
+void set_clipboard_text(const std::u32string& text);
+
+// Asks the user, with a button to go ahead and one to cancel: true to
+// go ahead.
+bool confirm(const std::string& title, const std::string& message, const std::string& go_ahead);
 
 }  // namespace platform

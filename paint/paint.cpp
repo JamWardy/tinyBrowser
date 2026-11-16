@@ -6,6 +6,8 @@
 
 #include <algorithm>
 
+#include "forms/elements.h"
+#include "layout/layout.h"
 #include "platform/platform.h"
 
 namespace paint {
@@ -82,6 +84,56 @@ void paint_cell(const BlockBox& box, DisplayList& list) {
         list.push_back(DrawBorder{border, widths, s.border_color, s.border_style, {}});
 }
 
+const EditingPaint* g_editing = nullptr;
+
+// What the theme draws for a control: a checkbox or radio in its
+// content box, or a select's arrow in its end padding.
+void paint_control(const BlockBox& box, DisplayList& list) {
+    using Kind = DrawControl::Kind;
+    Rect content{box.x + box.border[css::kLeft] + box.padding[css::kLeft],
+                 box.y + box.border[css::kTop] + box.padding[css::kTop], box.content_width(),
+                 box.height - box.border[css::kTop] - box.padding[css::kTop] - box.border[css::kBottom] -
+                     box.padding[css::kBottom]};
+    bool disabled = forms::is_disabled(*box.element);
+    if (auto* input = dynamic_cast<const forms::InputElement*>(box.element)) {
+        if (input->type() == forms::InputType::Checkbox || input->type() == forms::InputType::Radio)
+            list.push_back(DrawControl{input->type() == forms::InputType::Checkbox ? Kind::Checkbox : Kind::Radio,
+                                       content, input->checked(), disabled, box.style->color});
+    } else if (dynamic_cast<const forms::SelectElement*>(box.element)) {
+        // The arrow's 15px at the end of the content box, where the
+        // inner element's end padding leaves room.
+        Rect arrow{content.x + content.width - 16, content.y, 15, content.height};
+        list.push_back(DrawControl{Kind::SelectArrow, arrow, false, disabled, box.style->color});
+    }
+}
+
+// An outline, outside the border box by its offset, drawn after the
+// box's contents (CSS Basic User Interface 4, section 3).
+void paint_outline(const BlockBox& box, DisplayList& list) {
+    const auto& s = *box.style;
+    if (s.outline_style == css::OutlineStyle::None || s.outline_width <= 0) return;
+    double out = s.outline_offset;
+    if (s.outline_style == css::OutlineStyle::Auto) {
+        Radii radii = radii_of(s, box.width, box.height);
+        for (double& r : radii) r = r > 0 ? r + out : 0;
+        list.push_back(DrawFocusRing{{box.x - out, box.y - out, box.width + 2 * out, box.height + 2 * out}, radii});
+        return;
+    }
+    double w = s.outline_width;
+    Rect rect{box.x - out - w, box.y - out - w, box.width + 2 * (out + w), box.height + 2 * (out + w)};
+    static const css::BorderStyle styles[] = {
+        css::BorderStyle::None,   css::BorderStyle::Solid, css::BorderStyle::Solid, css::BorderStyle::Dashed,
+        css::BorderStyle::Dotted, css::BorderStyle::Double, css::BorderStyle::Groove, css::BorderStyle::Ridge,
+        css::BorderStyle::Inset,  css::BorderStyle::Outset};
+    css::BorderStyle style = styles[static_cast<int>(s.outline_style)];
+    list.push_back(DrawBorder{rect, {w, w, w, w}, {s.outline_color, s.outline_color, s.outline_color, s.outline_color},
+                              {style, style, style, style}, {}});
+}
+
+bool clips(const css::ComputedStyle& s) {
+    return s.overflow_x != css::Overflow::Visible || s.overflow_y != css::Overflow::Visible;
+}
+
 void paint_block(const BlockBox& box, const BlockBox* skip_background, DisplayList& list) {
     const auto& s = *box.style;
     bool group = s.opacity < 1;
@@ -96,11 +148,25 @@ void paint_block(const BlockBox& box, const BlockBox* skip_background, DisplayLi
         paint_background_and_border(s, {box.x, box.y, box.width, box.height}, box.border, &box != skip_background,
                                     list);
     }
+    if (box.element) paint_control(box, list);
     if (box.marker)
         list.push_back(DrawText{box.marker->x, box.marker->baseline, box.marker->text, box.marker->font,
                                 box.marker->colour});
 
+    // Overflow clips at the padding box.
+    bool clip = clips(s);
+    if (clip)
+        list.push_back(BeginClip{{box.x + box.border[css::kLeft], box.y + box.border[css::kTop],
+                                  box.width - box.border[css::kLeft] - box.border[css::kRight],
+                                  box.height - box.border[css::kTop] - box.border[css::kBottom]}});
+
     for (const auto& child : box.children) paint_block(*child, skip_background, list);
+
+    // The selection's highlight goes behind the text.
+    bool editing = g_editing && g_editing->editor == &box;
+    if (editing && g_editing->start != g_editing->end)
+        for (const Rect& r : layout::selection_rects(box, g_editing->start, g_editing->end))
+            list.push_back(FillRect{r, css::Rgba{0xB4, 0xD7, 0xFF, 1}});
 
     for (const auto& piece : box.inline_pieces) {
         std::array<double, 4> widths = piece.box->style->border_width;
@@ -115,6 +181,12 @@ void paint_block(const BlockBox& box, const BlockBox* skip_background, DisplayLi
         }
         for (const BlockBox* atomic : line.atomics) paint_block(*atomic, skip_background, list);
     }
+    if (editing && g_editing->start == g_editing->end && g_editing->caret_on) {
+        layout::CaretRect caret = layout::caret_rect(box, g_editing->start);
+        list.push_back(FillRect{{caret.x, caret.y, 1, caret.height}, s.color});
+    }
+    if (clip) list.push_back(EndClip{});
+    paint_outline(box, list);
     if (group) list.push_back(EndOpacity{});
 }
 
@@ -126,7 +198,9 @@ const BlockBox* body_box(const BlockBox& root) {
 
 }  // namespace
 
-DisplayList paint_tree(const BlockBox& root, double viewport_width, double viewport_height) {
+DisplayList paint_tree(const BlockBox& root, double viewport_width, double viewport_height,
+                       const EditingPaint* editing) {
+    g_editing = editing;
     DisplayList list;
     // The root's background covers the whole canvas, and if it has none,
     // the body's does instead (CSS Backgrounds 3, section 2.11.2).

@@ -253,7 +253,8 @@ void read_body(Connection& conn, Response& response) {
     response.body = conn.read_to_close();
 }
 
-Response fetch_once(const Url& url) {
+Response fetch_once(const Request& request) {
+    const Url& url = request.url;
     Connection conn(url);
 
     std::string target = url.serialise_path();
@@ -261,11 +262,14 @@ Response fetch_once(const Url& url) {
     std::string host = serialise_host(*url.host);
     if (url.port) host += ":" + std::to_string(*url.port);
 
-    conn.send_all("GET " + target + " HTTP/1.1\r\n" +
-                  "Host: " + host + "\r\n" +
-                  "Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8\r\n" +
-                  "User-Agent: tinybrowser/0.1\r\n" +
-                  "Connection: close\r\n\r\n");
+    std::string head = request.method + " " + target + " HTTP/1.1\r\n" +
+                       "Host: " + host + "\r\n" +
+                       "Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8\r\n" +
+                       "User-Agent: tinybrowser/0.1\r\n" +
+                       "Connection: close\r\n";
+    for (const Header& h : request.headers) head += h.name + ": " + h.value + "\r\n";
+    if (request.body) head += "Content-Length: " + std::to_string(request.body->size()) + "\r\n";
+    conn.send_all(head + "\r\n" + request.body.value_or(""));
 
     Response response;
     response.url = url;
@@ -292,15 +296,40 @@ std::optional<std::string> Response::header(std::string_view name) const {
     return std::nullopt;
 }
 
-Response fetch(const Url& start) {
-    Url url = start;
+std::string serialise_origin(const Url& url) {
+    std::string out = url.scheme + "://" + (url.host ? serialise_host(*url.host) : "");
+    if (url.port) out += ":" + std::to_string(*url.port);
+    return out;
+}
+
+Response fetch(const Url& url) {
+    Request request;
+    request.url = url;
+    return fetch(std::move(request));
+}
+
+Response fetch(Request request) {
+    Url& url = request.url;
     for (int redirects = 0;; redirects++) {
         if (url.scheme == "https") throw NetworkError("https: needs TLS, which tinybrowser doesn't have");
         if (url.scheme != "http") throw NetworkError("tinybrowser only fetches http: URLs");
 
-        Response response = fetch_once(url);
+        Response response = fetch_once(request);
         auto location = response.header("Location");
         if (!is_redirect(response.status) || !location) return response;
+
+        // Fetch's HTTP-redirect fetch, step 12: these become a GET with
+        // no body and none of the headers that describe one.
+        if (((response.status == 301 || response.status == 302) && request.method == "POST") ||
+            (response.status == 303 && request.method != "GET" && request.method != "HEAD")) {
+            request.method = "GET";
+            request.body.reset();
+            std::erase_if(request.headers, [](const Header& h) {
+                for (const char* name : {"Content-Encoding", "Content-Language", "Content-Location", "Content-Type"})
+                    if (ascii_iequals(h.name, name)) return true;
+                return false;
+            });
+        }
 
         // Header bytes are taken one to a code point (isomorphic decoding).
         auto next = parse_url(util::widen(*location), &response.url);

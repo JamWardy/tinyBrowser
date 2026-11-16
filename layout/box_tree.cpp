@@ -35,6 +35,24 @@ std::unique_ptr<css::ComputedStyle> anonymous_style(const css::ComputedStyle& pa
     return s;
 }
 
+// The flat tree: a shadow host shows its shadow tree, not its children.
+const std::vector<dom::Node*>& children_of(const dom::Element& e) {
+    return e.shadow_root() ? e.shadow_root()->children() : e.children();
+}
+
+// A text node's run, its characters each drawn as a shape where
+// -webkit-text-security says.
+TextRun text_run(const dom::Text& node, const css::ComputedStyle& style, const dom::Element* link,
+                 std::vector<Decoration> decorations) {
+    TextRun run{node.data, &style, link, std::move(decorations), &node};
+    using S = css::TextSecurity;
+    if (style.text_security != S::None) {
+        char32_t shape = style.text_security == S::Disc ? U'•' : style.text_security == S::Circle ? U'◦' : U'■';
+        for (char32_t& c : run.text) c = shape;
+    }
+    return run;
+}
+
 using FlowItem = std::variant<std::unique_ptr<BlockBox>, InlineItem>;
 using Nodes = std::vector<const dom::Node*>;
 using Role = BlockBox::TableRole;
@@ -72,7 +90,7 @@ public:
 
         Display d = box->style->display;
         if (d == Display::Table || d == Display::InlineTable) {
-            Nodes children(element.children().begin(), element.children().end());
+            Nodes children(children_of(element).begin(), children_of(element).end());
             return make_table(&element, *box->style, children, decorations, link, d == Display::InlineTable);
         }
         if (d == Display::Flex || d == Display::InlineFlex || d == Display::Grid || d == Display::InlineGrid) {
@@ -100,7 +118,7 @@ private:
             text_visible = false;
         };
         const css::ComputedStyle& parent_style = style_of(element);
-        for (const dom::Node* child : element.children()) {
+        for (const dom::Node* child : children_of(element)) {
             if (child->type() == dom::Node::Type::Text) {
                 const auto& data = static_cast<const dom::Text*>(child)->data;
                 if (!text_item) {
@@ -111,7 +129,7 @@ private:
                 }
                 for (char32_t c : data)
                     if (c != ' ' && c != '\t' && c != '\n' && c != '\r' && c != '\f') text_visible = true;
-                text_item->inline_content.push_back(TextRun{data, &parent_style, link, box.decorations});
+                text_item->inline_content.push_back(text_run(*static_cast<const dom::Text*>(child), parent_style, link, box.decorations));
                 continue;
             }
             const dom::Element* e = child->as_element();
@@ -174,7 +192,7 @@ private:
 
     void add_children(const dom::Element& parent, BlockBox& owner, const std::vector<Decoration>& decorations,
                       const dom::Element* link, std::vector<FlowItem>& flow) {
-        Nodes children(parent.children().begin(), parent.children().end());
+        Nodes children(children_of(parent).begin(), children_of(parent).end());
         add_nodes(children, style_of(parent), owner, decorations, link, flow);
     }
 
@@ -209,8 +227,7 @@ private:
                 continue;
             }
             if (child->type() == dom::Node::Type::Text) {
-                flow.push_back(InlineItem{TextRun{static_cast<const dom::Text*>(child)->data, &parent_style, link,
-                                                  decorations}});
+                flow.push_back(InlineItem{text_run(*static_cast<const dom::Text*>(child), parent_style, link, decorations)});
                 continue;
             }
             const dom::Element* element = child->as_element();
@@ -320,7 +337,7 @@ private:
             return box;
         }
         box->table_role = Role::ColumnGroup;
-        for (const dom::Node* child : e.children())
+        for (const dom::Node* child : children_of(e))
             if (const dom::Element* c = child->as_element(); c && style_of(*c).display == Display::TableColumn)
                 box->children.push_back(column_box(*c));
         return box;
@@ -333,7 +350,7 @@ private:
         box->element = &e;
         box->style = &style_of(e);
         Nodes stray;
-        for (const dom::Node* child : e.children()) {
+        for (const dom::Node* child : children_of(e)) {
             const dom::Element* c = child->as_element();
             if (c && style_of(*c).display == Display::None) continue;
             if (c && style_of(*c).display == Display::TableRow) {
@@ -354,7 +371,7 @@ private:
         box->table_role = Role::Row;
         box->element = &e;
         box->style = &style_of(e);
-        Nodes children(e.children().begin(), e.children().end());
+        Nodes children(children_of(e).begin(), children_of(e).end());
         add_cells(*box, children, decorations, link);
         return box;
     }

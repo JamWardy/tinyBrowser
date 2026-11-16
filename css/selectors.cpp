@@ -3,6 +3,8 @@
 
 #include "css/selectors.h"
 
+#include "forms/elements.h"
+
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -98,7 +100,7 @@ std::optional<Nth> parse_nth(const V& values) {
 class SelectorParser {
 public:
     // A complex selector from one comma-separated part.
-    static std::optional<ComplexSelector> complex(const V& values) {
+    static std::optional<ComplexSelector> complex(const V& values, bool allow_pseudo_element = true) {
         SelectorParser p(values);
         std::vector<CompoundSelector> left_to_right;
         std::vector<ComplexSelector::Combinator> combinators;
@@ -109,6 +111,7 @@ public:
             left_to_right.push_back(std::move(*compound));
             bool whitespace = p.skip_whitespace();
             if (p.done()) break;
+            if (!p.pseudo_element_.empty()) return std::nullopt;  // a pseudo-element comes last
             auto combinator = ComplexSelector::Combinator::Descendant;
             if (const Token* t = p.peek_token(); t && t->type == T::Delim) {
                 if (t->is_delim('>'))
@@ -128,16 +131,18 @@ public:
             }
             combinators.push_back(combinator);
         }
+        if (!p.pseudo_element_.empty() && !allow_pseudo_element) return std::nullopt;
         ComplexSelector selector;
+        selector.pseudo_element = p.pseudo_element_;
         selector.compounds.assign(left_to_right.rbegin(), left_to_right.rend());
         selector.combinators.assign(combinators.rbegin(), combinators.rend());
         return selector;
     }
 
-    static std::optional<SelectorList> list(const V& values, bool forgiving) {
+    static std::optional<SelectorList> list(const V& values, bool forgiving, bool nested = false) {
         SelectorList result;
         for (const V& part : split_commas(values)) {
-            auto selector = complex(part);
+            auto selector = complex(part, !nested);
             if (selector)
                 result.push_back(std::move(*selector));
             else if (!forgiving)
@@ -148,6 +153,8 @@ public:
 
 private:
     explicit SelectorParser(const V& values) : v_(values) {}
+
+    std::u32string pseudo_element_;
 
     bool done() const { return i_ >= v_.size(); }
     const Token* peek_token() const { return done() ? nullptr : v_[i_].token(); }
@@ -185,6 +192,12 @@ private:
                     if (!name || !name->is(T::Ident)) return std::nullopt;
                     compound.push_back(ClassSelector{name->value});
                     i_++;
+                } else if (t->is(T::Colon) && i_ + 1 < v_.size() && v_[i_ + 1].is(T::Colon)) {
+                    i_ += 2;
+                    auto name = pseudo_element();
+                    if (!name) return std::nullopt;
+                    pseudo_element_ = *name;
+                    break;
                 } else if (t->is(T::Colon)) {
                     i_++;
                     auto pseudo = pseudo_class();
@@ -202,8 +215,20 @@ private:
                 return std::nullopt;
             }
         }
-        if (compound.empty()) return std::nullopt;
+        if (compound.empty() && pseudo_element_.empty()) return std::nullopt;
         return compound;
+    }
+
+    // The pseudo-elements of controls' shadow trees; any other, ::before
+    // among them, is unsupported.
+    std::optional<std::u32string> pseudo_element() {
+        const Token* t = peek_token();
+        if (!t || !t->is(T::Ident)) return std::nullopt;
+        i_++;
+        std::u32string name = lowered(t->value);
+        if (name == U"placeholder" || name == U"-webkit-input-placeholder") return U"placeholder";
+        if (name == U"-internal-inner-editor" || name == U"-internal-menu-list-inner") return name;
+        return std::nullopt;
     }
 
     std::optional<PseudoClass> pseudo_class() {
@@ -218,6 +243,11 @@ private:
                 {U"first-of-type", K::FirstOfType}, {U"last-of-type", K::LastOfType},
                 {U"only-of-type", K::OnlyOfType}, {U"link", K::Link}, {U"any-link", K::AnyLink},
                 {U"checked", K::Checked}, {U"disabled", K::Disabled}, {U"enabled", K::Enabled},
+                {U"focus", K::Focus}, {U"focus-visible", K::FocusVisible}, {U"focus-within", K::FocusWithin},
+                {U"placeholder-shown", K::PlaceholderShown}, {U"required", K::Required},
+                {U"optional", K::Optional}, {U"read-only", K::ReadOnly}, {U"read-write", K::ReadWrite},
+                {U"valid", K::Valid}, {U"invalid", K::Invalid}, {U"user-valid", K::UserValid},
+                {U"user-invalid", K::UserInvalid},
             };
             for (auto [name, kind] : names)
                 if (iequals(t->value, name)) return PseudoClass{kind, {}, nullptr};
@@ -227,7 +257,7 @@ private:
         if (!f) return std::nullopt;
         if (iequals(f->name, U"not") || iequals(f->name, U"is") || iequals(f->name, U"where")) {
             bool is_not = iequals(f->name, U"not");
-            auto list = SelectorParser::list(f->value, !is_not);
+            auto list = SelectorParser::list(f->value, !is_not, true);
             if (!list) return std::nullopt;
             K kind = is_not ? K::Not : iequals(f->name, U"is") ? K::Is : K::Where;
             return PseudoClass{kind, {}, std::make_shared<SelectorList>(std::move(*list))};
@@ -331,21 +361,6 @@ bool nth_matches(Nth nth, int index) {
     return n % nth.a == 0 && n / nth.a >= 0;
 }
 
-bool is_form_control(const dom::Element& e) {
-    if (e.ns() != dom::Namespace::Html) return false;
-    return e.local_name() == U"button" || e.local_name() == U"input" || e.local_name() == U"select" ||
-           e.local_name() == U"textarea" || e.local_name() == U"optgroup" || e.local_name() == U"option" ||
-           e.local_name() == U"fieldset";
-}
-
-bool is_disabled(const dom::Element& e) {
-    if (!is_form_control(e)) return false;
-    if (e.has_attribute(U"disabled")) return true;
-    for (const dom::Element* a = parent_element(e); a; a = parent_element(*a))
-        if (a->is_html(U"fieldset") && a->has_attribute(U"disabled")) return true;
-    return false;
-}
-
 bool quirks(const dom::Element& e) { return e.document().mode() == dom::Document::Mode::Quirks; }
 
 bool matches_attribute(const AttributeSelector& s, const dom::Element& e) {
@@ -377,7 +392,7 @@ bool matches_attribute(const AttributeSelector& s, const dom::Element& e) {
 }
 
 bool matches_any(const SelectorList& list, const dom::Element& e) {
-    return std::any_of(list.begin(), list.end(), [&](const ComplexSelector& s) { return matches(s, e); });
+    return std::any_of(list.begin(), list.end(), [&](const ComplexSelector& s) { return matches(s, e, true); });
 }
 
 bool matches_simple(const SimpleSelector& simple, const dom::Element& e) {
@@ -426,14 +441,24 @@ bool matches_simple(const SimpleSelector& simple, const dom::Element& e) {
     case K::Link:
     case K::AnyLink:
         return (e.is_html(U"a") || e.is_html(U"area")) && e.has_attribute(U"href");
-    case K::Checked: {
-        if (e.is_html(U"option")) return e.has_attribute(U"selected");
-        auto type = e.attribute(U"type");
-        return e.is_html(U"input") && type && (iequals(*type, U"checkbox") || iequals(*type, U"radio")) &&
-               e.has_attribute(U"checked");
+    case K::Checked: return forms::is_checked(e);
+    case K::Disabled: return forms::can_be_disabled(e) && forms::is_disabled(e);
+    case K::Enabled: return forms::can_be_disabled(e) && !forms::is_disabled(e);
+    case K::Focus: return e.document().focused() == &e;
+    case K::FocusVisible: return e.document().focused() == &e && e.document().focus_visible();
+    case K::FocusWithin: {
+        const dom::Element* focused = e.document().focused();
+        return focused && e.is_inclusive_ancestor_of(focused);
     }
-    case K::Disabled: return is_disabled(e);
-    case K::Enabled: return is_form_control(e) && !is_disabled(e);
+    case K::PlaceholderShown: return forms::placeholder_shown(e);
+    case K::Required: return forms::is_required(e);
+    case K::Optional: return forms::can_be_required(e) && !forms::is_required(e);
+    case K::ReadWrite: return forms::is_read_write(e);
+    case K::ReadOnly: return !forms::is_read_write(e);
+    case K::Valid: return forms::validity_applies(e) && forms::is_valid(e);
+    case K::Invalid: return forms::validity_applies(e) && !forms::is_valid(e);
+    case K::UserValid: return forms::user_validity(e) && forms::is_valid(e);
+    case K::UserInvalid: return forms::user_validity(e) && !forms::is_valid(e);
     case K::Not: return !matches_any(*p.list, e);
     case K::Is:
     case K::Where: return matches_any(*p.list, e);
@@ -485,12 +510,19 @@ std::optional<SelectorList> parse_selector_list(const std::vector<ComponentValue
     return SelectorParser::list(prelude, false);
 }
 
-bool matches(const ComplexSelector& selector, const dom::Element& element) {
+bool matches(const ComplexSelector& selector, const dom::Element& element, bool user_agent) {
+    const dom::Element* host = element.shadow_host();
+    if (!selector.pseudo_element.empty()) {
+        if (!host || element.shadow_pseudo() != selector.pseudo_element) return false;
+        return selector.compounds[0].empty() ? selector.compounds.size() == 1 : matches_from(selector, 0, *host);
+    }
+    if (host && !user_agent) return false;
     return matches_from(selector, 0, element);
 }
 
 Specificity specificity(const ComplexSelector& selector) {
     Specificity s;
+    if (!selector.pseudo_element.empty()) s.c++;
     for (const auto& compound : selector.compounds) {
         for (const auto& simple : compound) {
             if (std::holds_alternative<IdSelector>(simple)) {

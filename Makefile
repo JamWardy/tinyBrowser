@@ -12,9 +12,11 @@ SRCS = main.cpp \
        net/url.cpp net/http.cpp \
        html/input.cpp html/tokeniser.cpp html/tree_builder.cpp \
        dom/node.cpp \
+       forms/elements.cpp forms/validation.cpp forms/submit.cpp \
+       editing/editor.cpp \
        css/tokeniser.cpp css/parser.cpp css/selectors.cpp css/properties.cpp \
        css/cascade.cpp css/hints.cpp css/grid_values.cpp \
-       layout/box_tree.cpp layout/layout.cpp layout/flex.cpp layout/grid.cpp layout/table.cpp \
+       layout/box_tree.cpp layout/layout.cpp layout/flex.cpp layout/grid.cpp layout/table.cpp layout/hit_test.cpp \
        paint/paint.cpp
 MMSRCS = platform/text.mm platform/draw.mm platform/window.mm
 

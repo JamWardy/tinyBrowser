@@ -38,6 +38,12 @@ enum class Display {
 };
 enum class BorderStyle { None, Hidden, Solid, Dashed, Dotted, Double, Groove, Ridge, Inset, Outset };
 enum class BoxSizing { ContentBox, BorderBox };
+// outline-style: border-style's values (but hidden) and auto, the
+// browser's own focus ring.
+enum class OutlineStyle { None, Auto, Solid, Dashed, Dotted, Double, Groove, Ridge, Inset, Outset };
+enum class Overflow { Visible, Hidden, Clip, Scroll, Auto };
+// Blink's -webkit-text-security: each character drawn as this shape.
+enum class TextSecurity { None, Disc, Circle, Square };
 enum class TextAlign { Start, End, Left, Right, Center, Justify };
 enum class WhiteSpace { Normal, Pre, Nowrap, PreWrap, PreLine };
 enum class ListStyleType { None, Disc, Circle, Square, Decimal, LowerAlpha, UpperAlpha, LowerRoman, UpperRoman };
@@ -160,6 +166,14 @@ struct ComputedStyle {
     LengthPercentageAuto min_width = Auto{}, min_height = Auto{};
     MaxSize max_width = None{}, max_height = None{};
     BoxSizing box_sizing = BoxSizing::ContentBox;
+
+    // In pixels, and 0 where the style is none.
+    double outline_width = 3;
+    OutlineStyle outline_style = OutlineStyle::None;
+    Rgba outline_color;
+    double outline_offset = 0;
+    Overflow overflow_x = Overflow::Visible, overflow_y = Overflow::Visible;
+    TextSecurity text_security = TextSecurity::None;
 
     std::vector<FontFamily> font_family{{U"serif", true}};
     double font_size = 16;

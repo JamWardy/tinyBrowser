@@ -50,7 +50,31 @@ struct BeginOpacity {
 };
 struct EndOpacity {};
 
-using Command = std::variant<FillRect, DrawBorder, DrawText, BeginOpacity, EndOpacity>;
+// What's drawn between these is clipped to the rectangle.
+struct BeginClip {
+    Rect rect;
+};
+struct EndClip {};
+
+// A control the platform draws, as Chrome's theme draws them.
+struct DrawControl {
+    enum class Kind { Checkbox, Radio, SelectArrow };
+    Kind kind;
+    Rect rect;
+    bool checked;
+    bool disabled;
+    Colour colour;  // the arrow's
+};
+
+// outline: auto, a ring around the rectangle in the system's focus
+// colour.
+struct DrawFocusRing {
+    Rect rect;
+    Radii radii{};
+};
+
+using Command = std::variant<FillRect, DrawBorder, DrawText, BeginOpacity, EndOpacity, BeginClip, EndClip, DrawControl,
+                             DrawFocusRing>;
 using DisplayList = std::vector<Command>;
 
 }  // namespace paint

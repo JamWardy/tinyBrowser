@@ -39,6 +39,7 @@ in `TODO.md`.
 | JavaScript, with modules and regular expressions | ECMAScript (ECMA-262) |
 | The DOM's objects in JavaScript | Web IDL |
 | The event loop, scripts, `localStorage`, `location`, `history`, `atob` | WHATWG HTML |
+| Forms, focus and submitting | WHATWG HTML, "Forms" and "User interaction"; WHATWG URL's `application/x-www-form-urlencoded`; RFC 7578 (`multipart/form-data`); Selectors 4's `:focus-visible` |
 | Fetching, origins and CORS | WHATWG Fetch; WHATWG HTML, "Origin" |
 | `crypto.randomUUID()` | Web Crypto |
 
@@ -142,6 +143,7 @@ Each one is designed here in full before it's built.
 4. **Grid:** CSS grid layout. Designed in full below.
 5. **Tables:** table layout. Designed in full below.
 6. **Forms:** inputs and buttons, focus, typing, and submitting.
+   Designed in full below.
 7. **JavaScript:** the engine, first as a tree-walking interpreter that
    runs the parsed program directly, with closures, objects,
    prototypes, classes, arrow functions, template strings, promises,
@@ -828,3 +830,342 @@ captions (5.3.1). Each cell draws, beneath its own background, those
 of its column group, column, row group and row, each placed as if it
 were the whole group's (5.3.2); anonymous cells from the fixup draw no
 background. Cells paint in document order.
+
+## Stage 6: forms
+
+Form controls you can click, type in and submit, following the HTML
+spec's forms sections, with each control built as Blink builds it. The
+elements and their state are in `forms/`, typing in a text control in
+`editing/`, as Blink's `core/html/forms/` and `core/editing/` are.
+Scripts, and the events forms fire (`submit`, `input`, `change`,
+`invalid`, `focus` and the rest), come in stage 7.
+
+### The elements
+
+The tree builder creates `form`, `input`, `textarea`, `select`,
+`option`, `button`, `label` and `fieldset` elements as classes of
+their own, as the HTML spec gives each element an interface (Blink's
+`HTMLInputElement` and the rest), each holding the state the spec
+gives it:
+
+- **Form owner:** the form the parser's form element pointer points
+  to when the parser makes the element, as the spec's "reset the form
+  owner" says; else the form a `form` attribute names by ID; else the
+  nearest form ancestor.
+- **`input`:** its type, from `type` (text, search, tel, url, email,
+  password, number, checkbox, radio, hidden, submit, reset or button;
+  a missing or unknown type is text, and date, time, colour, range,
+  file and image inputs are text fields too); its value and dirty
+  value flag; its checkedness and dirty checkedness flag; and its user
+  validity. A value is sanitised as its type says: newlines stripped
+  for text, search, tel and password; those and leading and trailing
+  whitespace for url and email (with `multiple`, each comma-separated
+  address trimmed); a number that isn't a valid floating-point number
+  becomes the empty string.
+- **`textarea`:** its raw value, from its text content, with its dirty
+  value flag. Its API value has newlines normalised to LF.
+- **`select` and `option`:** each option's selectedness and dirtiness,
+  with the spec's selectedness setting algorithm: in a select without
+  `multiple`, all but the last selected option are deselected, and with
+  none selected the first enabled one is. Its value is the first
+  selected option's value (its `value` attribute, else its text with
+  whitespace stripped and collapsed).
+- **`button`:** its type, `submit` (the default, and for unknown
+  values), `reset` or `button`.
+- **Disabled:** a control with `disabled`, or inside a disabled
+  `fieldset` but not in that fieldset's first `legend`.
+
+The state is set up once the page is parsed, from the attributes and
+children as they are then, as the spec's reset algorithm sets it.
+Changing attributes later, and the spec's steps for that, come with
+scripts in stage 7.
+
+### Shadow trees
+
+As in Blink, each control draws its contents from a user-agent shadow
+tree: nodes of its own that the page can't see, attached to the
+control (its shadow host). They're in `dom/` as a `ShadowRoot` node
+kind. Blink's trees, which tinybrowser makes the same way:
+
+| Control | Its shadow tree |
+|---|---|
+| Text fields (text, search, tel, url, email, password, number) | a placeholder `div` (when it has `placeholder`), then the inner editor, a `div` holding the value as one text node |
+| `textarea` | the same |
+| submit, reset and button inputs | a text node: the value, or "Submit" or "Reset" (Chrome's default labels) |
+| `select` | an inner `div` holding the selected option's label |
+| checkbox and radio | none: they're drawn by the theme |
+
+A `<button>` has no shadow tree; its children show as usual. A text
+node in a control's tree is updated in place when its value changes.
+
+Building boxes, layout and paint walk the flat tree: a shadow host's
+shadow tree takes the place of its children, which aren't shown, as
+a user-agent shadow root has no slot.
+
+Elements in a shadow tree carry a pseudo-element name, as Blink's do
+(its "shadow pseudo ID"), for style sheets to reach them by.
+
+### Styles
+
+- **Shadow trees in the cascade:** an element in a shadow tree
+  inherits from its parent there, the top ones from the host. The
+  default style sheet's rules match inside shadow trees, but a
+  combinator never crosses out of one. The page's rules reach a shadow
+  element only through a pseudo-element: `::placeholder` (and Blink's
+  old name for it, `::-webkit-input-placeholder`) matches the
+  placeholder `div` of an element the rest of the selector matches.
+  Blink styles the inner editor and the select's inner `div` from C++;
+  tinybrowser writes those styles in `css/html.css` instead, under
+  pseudo-element names of its own (`::-internal-inner-editor`,
+  `::-internal-menu-list-inner`) that only the default style sheet
+  uses.
+- **Pseudo-classes:** `:checked` now follows checkedness and
+  selectedness, not the attributes; and new ones from Selectors 4 and
+  the HTML spec: `:focus`, `:focus-visible`, `:focus-within`,
+  `:placeholder-shown`, `:required` and `:optional`, `:read-only` and
+  `:read-write`, `:valid` and `:invalid`, `:user-valid` and
+  `:user-invalid`.
+- **Properties:** `outline` (`outline-style`, with `auto`;
+  `outline-width`, `outline-color` and `outline-offset`) for focus
+  rings; `overflow` (`visible`, `hidden`, `clip`, `scroll` and
+  `auto`), which clips a box's contents at its padding box, with no
+  scrollbars (macOS's overlay scrollbars take no room either); and
+  Blink's `-webkit-text-security` (`none` or `disc`), which draws each
+  character as a bullet, for password fields.
+- **The default style sheet** gets Chrome's `html.css` rules for the
+  controls: text fields' `1px 0` padding and `2px inset #767676`
+  border; checkboxes' `3px 3px 3px 4px` and radios' `3px 3px 0 5px`
+  margins; the placeholder's colour, `#757575`; password fields'
+  `-webkit-text-security: disc`; buttons' and button inputs' `1px 6px`
+  padding, `2px outset ButtonBorder` border and centred text;
+  `select`'s `1px solid #767676` border; and the focus ring,
+  `:focus-visible { outline: auto 1px -webkit-focus-ring-color }` with
+  `outline-offset: 0` on text fields, textareas and selects and `2px`
+  on checkboxes and radios; and its colours for disabled controls.
+  Chrome's theme gives checkboxes and radios no border, padding or
+  background, which `html.css` writes as rules; and a textarea scrolls
+  its text (`overflow: auto`).
+
+### Sizes
+
+A control's size, where its `width` or `height` is `auto`, is the one
+Blink gives it (its `DefaultIntrinsicContentInlineSize` and
+`DefaultIntrinsicContentBlockSize`), for the content box:
+
+- **Text fields:** `size` (20 if missing or invalid) times the font's
+  average character width, plus the maximum character width less the
+  average, rounded up; as tall as the inner editor's line height. A
+  number field with `min` and `max` is sized instead for the most
+  digits before and after the point among `min`, `max` and `step`. On
+  macOS Blink takes the average width as that of `x` and the maximum
+  as the font's ascent. For the font families Blink lists as having no
+  valid average width, Helvetica among them, it uses the width of `0`
+  and adds no maximum.
+- **`textarea`:** `cols` (default 20) times the average character
+  width, rounded up; `rows` (default 2) times the line height.
+- **Checkboxes and radios:** 13 by 13 pixels.
+- **`select`:** the widest option's label in the select's font,
+  rounded up, plus Blink's theme padding: 4px at the start, and 1px
+  plus a 15px arrow at the end. Its height is the font's height plus
+  1px above and below.
+
+A control that's a block in normal flow keeps its own width, not its
+container's; in flex and grid layout it's stretched like any item.
+
+A text field's and a button's contents are centred vertically when the
+control is taller than they are, as Chrome's `-internal-align-content-block:
+center` does; here it's `align-content: center`, which CSS Box
+Alignment 3 lets block containers have. An inner editor is at least a
+line tall, with a line more after a final newline, as the placeholder
+`<br>` Blink adds makes it. A text field's baseline is its text's, even
+empty; a textarea's is its bottom margin edge, as a scroll container's
+is (CSS 2.1 section 10.8.1).
+
+### Paint
+
+- A checkbox is a 13px square with a 1px grey border and rounded
+  corners, filled with the accent colour and a white tick when
+  checked; a radio is a circle, with a dot when checked. Disabled ones
+  are drawn faded.
+- A select draws a down arrow in its end padding.
+- `outline` is drawn outside the border box, `outline-offset` away,
+  after the box's contents. `auto` draws as a 2px rounded ring in
+  macOS's keyboard focus colour.
+- A focused text control draws its selection in the `Highlight`
+  colour behind its text, and its caret: a 1px bar in the text's
+  colour, as tall as the line, blinking every half second and staying
+  solid while you type.
+
+### Focus
+
+- **What can be focused:** as the HTML spec lists it: `a` with `href`,
+  `button`, `input` that isn't hidden, `select`, `textarea`, and any
+  element with a `tabindex`, unless it's disabled or not shown.
+- **Clicking** focuses the nearest focusable element at that point,
+  or, with none, leaves nothing focused.
+- **Tab and Shift-Tab** go through the sequential focus order: elements
+  with a positive `tabindex` first, by value, then those with `0` or
+  none, in tree order; a negative `tabindex` is skipped. Past either
+  end, focus goes round to the other end, as the window has no
+  controls of its own to go to. Tabbing into a text control selects
+  its text, as macOS fields do.
+- **`autofocus`:** after a page loads, the first element with it is
+  focused.
+- **`:focus-visible`** follows Selectors 4's suggested heuristics: a
+  focused text field or textarea always matches; any other focused
+  element matches if focus came from the keyboard, not the mouse.
+
+### Activation
+
+A click goes to the element under the pointer, and from there to the
+nearest element with activation behaviour, through shadow hosts, as
+the HTML spec's click dispatch finds it. A disabled control ignores
+clicks. Each does what the spec says:
+
+- A link is followed.
+- A submit button (a `<button>` of type submit, or a submit input)
+  submits its form owner; a reset button resets it.
+- A checkbox flips its checkedness. A radio is checked, and every
+  other radio in its group (the same form owner and the same
+  non-empty `name`) unchecked.
+- A `label` activates its labeled control (the element its `for`
+  names, or else its first labelable descendant), as a click on it
+  would, unless the click was on interactive content inside the label.
+- A `select` opens its drop-down.
+
+Keys do the same for the focused element: Space activates a button,
+checkbox or radio; Enter activates a button or link, and in a text
+field submits its form implicitly.
+
+### Typing
+
+Typing goes through Cocoa's text input: the window's view calls
+`interpretKeyEvents:`, and Cocoa answers with text to insert or a
+standard editing command (`moveLeft:`, `deleteBackward:` and the
+rest), so macOS's key bindings work, including dead keys such as ⌥E.
+Typing into the focused text control:
+
+- **Selection:** a start and an end in the value, and which end moves.
+  The caret is a selection whose ends are the same. Positions are code
+  points.
+- **Commands:** inserting text (replacing the selection);
+  `deleteBackward:` and `deleteForward:`, and by word and to the
+  line's start; moving left, right, up and down; by word with ⌥ and to
+  the line's or the text's ends with ⌘; each moving the selection's end
+  with Shift; `selectAll:`; and `cut:`, `copy:` and `paste:` with the
+  system clipboard, as plain text, from the window's Edit menu. In a single-line field, up and down
+  go to the start and end, as macOS fields do; in a number field they
+  step the value by `step`, as Blink does.
+- **Mouse:** a click puts the caret at the nearest character boundary;
+  dragging or Shift-clicking extends the selection; a double click
+  selects a word, a triple click all of it.
+- **Filtering:** text inserted into a single-line field loses its
+  newlines; a number field keeps only `0123456789.Ee-+`, as Blink's
+  number field does; `maxlength` stops typing past it.
+- **Scrolling:** the inner editor scrolls to keep the caret in view,
+  sideways in a field and up and down in a textarea, where the wheel
+  scrolls it too.
+- A password field's value can't be copied or cut.
+
+Each change updates the inner editor's text node and sets the dirty
+value flag, then the page is styled, laid out and painted again.
+
+### The select drop-down
+
+Clicking a select, or Space or Enter while it's focused, opens a list
+of its options drawn over the page under it (above it if there's no
+room below), each disabled option greyed and each `optgroup`'s label
+in bold. Moving the pointer or the arrow keys highlight an option, and
+a click or Enter chooses it; Escape or a click outside closes the list.
+While it's closed, the arrow keys change the selected option directly.
+
+### Validation
+
+Constraint validation as the HTML spec defines it, for each control
+that isn't barred (hidden inputs, reset and plain buttons, disabled
+controls, read-only text controls, and anything in a `datalist`):
+
+- **valueMissing:** `required` with an empty value; for a checkbox,
+  unchecked; for a radio, no radio in its group checked; for a select,
+  no option selected, or only the placeholder label option.
+- **typeMismatch:** an email field whose value isn't a valid email
+  address (the spec's grammar), or with `multiple` a valid list of
+  them; a url field whose value isn't an absolute URL.
+- **tooLong** and **tooShort:** against `maxlength` and `minlength`,
+  only once the user has edited the value, as the spec says.
+- **rangeUnderflow**, **rangeOverflow** and **stepMismatch:** a number
+  field's value against `min`, `max` and `step` (default 1, its base
+  `min` or else the `value` attribute, or 0).
+- **badInput:** a number field whose text isn't a valid floating-point
+  number.
+
+Submitting a form validates it interactively: if any control is
+invalid, the first one is focused, scrolled into view, and a bubble
+under it shows Chrome's message for its first failing state, such as
+"Please fill out this field." or "Please include an '@' in the email
+address. 'shop' is missing an '@'."; the bubble goes at the next click
+or key. Submitting marks every control's user validity, as does
+leaving a control after editing it, which is when `:user-invalid`
+starts to match.
+
+### Submitting
+
+The HTML spec's form submission algorithm, without its events:
+
+1. Validate the form, unless it has `novalidate` or the submit button
+   has `formnovalidate`.
+2. Construct the entry list, in tree order: skip controls that are
+   disabled, buttons that aren't the submitter, unchecked checkboxes
+   and radios, and controls without a `name`; a checkbox or radio
+   without `value` sends `on`; a select sends each selected option; a
+   control with `dirname` adds its direction, `ltr`.
+3. The action (the submitter's `formaction`, else the form's `action`,
+   else the page's URL), method (`formmethod`, else `method`: `get`,
+   the default, or `post`; `dialog` closes nothing, as there are no
+   dialogs) and encoding type (`formenctype`, else `enctype`), each
+   parsed as the spec says.
+4. For `http:`, GET puts the pairs in the action's query, replacing
+   it; POST sends them as the body. The body is encoded as the
+   encoding type says: `application/x-www-form-urlencoded`, the
+   default, with the URL spec's serialiser (its percent-encode set,
+   and spaces as `+`); `multipart/form-data`, as RFC 7578 and the
+   HTML spec's rules say, with a random boundary; or `text/plain`.
+   Newlines in names and values become CRLF first. Other schemes
+   aren't loaded, as everywhere in tinybrowser.
+5. Navigate to it, as following a link does.
+
+Implicit submission, from Enter in a text field: the form's default
+button (its first submit button) is clicked if it isn't disabled; with
+no submit button, the form is submitted if it has at most one field
+that blocks implicit submission (a text-like input).
+
+Resetting a form runs each control's reset algorithm: values back to
+their attributes, checkedness to `checked`, options to `selected`, and
+the dirty flags and user validity cleared.
+
+### Requests and history
+
+- `net::fetch` takes a request: a method, a URL, headers and a body.
+  A POST adds `Content-Type`, `Content-Length` and, as Fetch says for
+  a request that isn't a GET or HEAD, `Origin`, the page's origin.
+- Redirects follow Fetch's HTTP-redirect fetch: a 301 or 302 to a POST,
+  or a 303 to anything but a GET or HEAD, becomes a GET with no body
+  and without its `Content-` headers; 307 and 308 keep the method and
+  body.
+- Each history entry keeps its request. Going back to a page that came
+  from a POST asks first, in a "Confirm Form Resubmission" dialog;
+  resending repeats the POST, cancelling stays put.
+
+### Where tinybrowser does less than Blink and the spec
+
+- No spin buttons on number fields and no clear button on search
+  fields; the arrow keys still step a number field.
+- A select with `multiple` or a `size` above 1 is drawn as a drop-down
+  too, choosing one option at a time; list boxes wait.
+- `pattern` waits for stage 7's regular expressions.
+- No input methods beyond dead keys (no marked text), no undo, no drag
+  and drop, and the caret moves by code point, not grapheme cluster.
+- No textarea resize handle, no `appearance`, `accent-color`,
+  `caret-color` or `field-sizing`, and no autofill or spellchecking.
+- A form's `target` is ignored: everything loads in the one window.
+- Arrow keys don't move between the radios of a group.

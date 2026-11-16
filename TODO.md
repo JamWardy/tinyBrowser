@@ -15,6 +15,9 @@ tinybrowser/
   html/       decoding, the tokeniser and tree construction
   dom/        the document's nodes
   css/        parsing, selectors and the cascade
+  forms/      the form elements, their state, validation and
+              submitting
+  editing/    typing in a text control: selection and commands
   layout/     the fragment tree
   paint/      the display list
   js/         the engine, which uses nothing else here
@@ -139,10 +142,28 @@ As in `DESIGN.md`:
 
 ## Stage 6: forms
 
-- [ ] Design it in `DESIGN.md`, after reading the specs for it
-- [ ] Inputs and buttons, focus and typing
-- [ ] Submitting
-- [ ] Try it by hand
+As in `DESIGN.md`:
+
+- [x] Design it in `DESIGN.md`, after reading the specs for it
+- [x] Shadow roots in `dom/`, and the form elements' classes and state
+      in `forms/`, created by the tree builder
+- [x] Shadow trees in the cascade, `::placeholder`, the new
+      pseudo-classes, and `outline`, `overflow` and
+      `-webkit-text-security`
+- [x] Chrome's control rules in `css/html.css`
+- [x] Boxes from the flat tree, the controls' sizes, and clipping
+- [x] Painting checkboxes, radios, the select arrow, outlines, the
+      caret and selection
+- [x] Focus, Tab order and `autofocus`
+- [x] Hit testing and activation, in place of `link_at`
+- [x] Typing, in `editing/`, through Cocoa's text input, with the
+      clipboard
+- [x] The select drop-down
+- [x] Validation and its bubble
+- [x] Submitting and resetting, with requests that have a method and
+      body, and POST in history
+- [x] Try it by hand: the shop's login, sell and search forms; a page
+      of every control; GET and POST forms against a test server
 
 ## Stage 7: JavaScript
 

@@ -123,6 +123,9 @@ constexpr NamedColour kSystemColours[] = {
     {U"threedface", 0xEFEFEF},  {U"buttonhighlight", 0x767676}, {U"buttonshadow", 0x767676},
     {U"threeddarkshadow", 0x767676}, {U"threedhighlight", 0x767676}, {U"threedlightshadow", 0x767676},
     {U"threedshadow", 0x767676},
+    // Blink's name for the focus ring's colour; outline: auto draws in
+    // macOS's own.
+    {U"-webkit-focus-ring-color", 0x005FCC},
 };
 
 Rgba from_rgb(uint32_t rgb) {
@@ -385,6 +388,13 @@ LengthResolver resolver_for_checking() {
 
 constexpr std::u32string_view kSides[] = {U"top", U"right", U"bottom", U"left"};
 constexpr std::u32string_view kCorners[] = {U"top-left", U"top-right", U"bottom-right", U"bottom-left"};
+
+// An earlier property's grammar, for one that shares it.
+Parse prop_parse(const std::vector<Property>& t, std::u32string_view name) {
+    for (const auto& p : t)
+        if (p.name == name) return p.parse;
+    return nullptr;
+}
 
 std::vector<Property> build_table() {
     std::vector<Property> t;
@@ -851,6 +861,69 @@ std::vector<Property> build_table() {
                                       : k == U"bottom" ? VerticalAlign::Bottom : VerticalAlign::Baseline;
                  },
                  [](ComputedStyle& s, const ComputedStyle& p) { s.vertical_align = p.vertical_align; }});
+
+    // Outlines (CSS Basic User Interface 4, section 3).
+    t.push_back({U"outline-style", false, U"none",
+                 keywords({U"none", U"auto", U"solid", U"dashed", U"dotted", U"double", U"groove", U"ridge", U"inset",
+                           U"outset"}),
+                 [](const Specified& v, ComputedStyle& s, const ComputeContext&) {
+                     static const std::pair<std::u32string_view, OutlineStyle> styles[] = {
+                         {U"none", OutlineStyle::None},     {U"auto", OutlineStyle::Auto},
+                         {U"solid", OutlineStyle::Solid},   {U"dashed", OutlineStyle::Dashed},
+                         {U"dotted", OutlineStyle::Dotted}, {U"double", OutlineStyle::Double},
+                         {U"groove", OutlineStyle::Groove}, {U"ridge", OutlineStyle::Ridge},
+                         {U"inset", OutlineStyle::Inset},   {U"outset", OutlineStyle::Outset}};
+                     for (auto [name, style] : styles)
+                         if (keyword_of(v) == name) s.outline_style = style;
+                 },
+                 [](ComputedStyle& s, const ComputedStyle& p) { s.outline_style = p.outline_style; }});
+    t.push_back({U"outline-width", false, U"medium", prop_parse(t, U"border-top-width"),
+                 [](const Specified& v, ComputedStyle& s, const ComputeContext& c) {
+                     if (auto* k = std::get_if<Keyword>(&v))
+                         s.outline_width = k->name == U"thin" ? 1 : k->name == U"medium" ? 3 : 5;
+                     else
+                         s.outline_width = to_px(std::get<Length>(v), s.font_size, c);
+                 },
+                 [](ComputedStyle& s, const ComputedStyle& p) { s.outline_width = p.outline_width; }});
+    // auto and invert, which browsers draw as the current colour.
+    t.push_back({U"outline-color", false, U"auto",
+                 [](Cursor& c) -> std::optional<Specified> {
+                     if (keywords({U"auto", U"invert"})(c)) return Keyword{U"currentcolor"};
+                     return colour(c);
+                 },
+                 [](const Specified& v, ComputedStyle& s, const ComputeContext&) { s.outline_color = to_colour(v, s); },
+                 [](ComputedStyle& s, const ComputedStyle& p) { s.outline_color = p.outline_color; }});
+    t.push_back({U"outline-offset", false, U"0",
+                 [](Cursor& c) -> std::optional<Specified> {
+                     auto v = length_percentage(c, true);
+                     if (v && std::holds_alternative<Percentage>(*v)) return std::nullopt;
+                     return v;
+                 },
+                 [](const Specified& v, ComputedStyle& s, const ComputeContext& c) {
+                     s.outline_offset = to_px(std::get<Length>(v), s.font_size, c);
+                 },
+                 [](ComputedStyle& s, const ComputedStyle& p) { s.outline_offset = p.outline_offset; }});
+
+    // Overflow (CSS Overflow 3): either axis not visible clips both.
+    auto overflow = [&](std::u32string name, Overflow ComputedStyle::*field) {
+        t.push_back({name, false, U"visible", keywords({U"visible", U"hidden", U"clip", U"scroll", U"auto"}),
+                     [field](const Specified& v, ComputedStyle& s, const ComputeContext&) {
+                         auto k = keyword_of(v);
+                         s.*field = k == U"hidden" ? Overflow::Hidden : k == U"clip" ? Overflow::Clip
+                                  : k == U"scroll" ? Overflow::Scroll : k == U"auto" ? Overflow::Auto
+                                                                      : Overflow::Visible;
+                     },
+                     [field](ComputedStyle& s, const ComputedStyle& p) { s.*field = p.*field; }});
+    };
+    overflow(U"overflow-x", &ComputedStyle::overflow_x);
+    overflow(U"overflow-y", &ComputedStyle::overflow_y);
+
+    keyword_property(U"-webkit-text-security", true, U"none", {U"none", U"disc", U"circle", U"square"},
+                     [](ComputedStyle& s, const std::u32string& k) {
+                         s.text_security = k == U"disc" ? TextSecurity::Disc : k == U"circle" ? TextSecurity::Circle
+                                         : k == U"square" ? TextSecurity::Square : TextSecurity::None;
+                     },
+                     [](ComputedStyle& s, const ComputedStyle& p) { s.text_security = p.text_security; });
 
     // The grid properties, kept as tokens until computing (see Raw).
     auto grid = [&](std::u32string name, std::u32string initial,
@@ -1326,6 +1399,28 @@ const std::unordered_map<std::u32string, Shorthand>& shorthands() {
                           }
                           return std::nullopt;
                       }};
+
+        m[U"outline"] = {ids_of({U"outline-color", U"outline-style", U"outline-width"}),
+                         [](Cursor& c) -> std::optional<Longhands> {
+                             std::optional<Specified> width, style, colour_value;
+                             for (;;) {
+                                 if (!width && (width = prop(U"outline-width").parse(c))) continue;
+                                 if (!style && (style = prop(U"outline-style").parse(c))) continue;
+                                 if (!colour_value && (colour_value = prop(U"outline-color").parse(c))) continue;
+                                 break;
+                             }
+                             if (!width && !style && !colour_value) return std::nullopt;
+                             return Longhands{
+                                 {id(U"outline-color"), colour_value ? *colour_value : Keyword{U"currentcolor"}},
+                                 {id(U"outline-style"), style ? *style : Keyword{U"none"}},
+                                 {id(U"outline-width"), width ? *width : Keyword{U"medium"}}};
+                         }};
+        m[U"overflow"] = {ids_of({U"overflow-x", U"overflow-y"}), [](Cursor& c) -> std::optional<Longhands> {
+                              auto x = prop(U"overflow-x").parse(c);
+                              if (!x) return std::nullopt;
+                              auto y = prop(U"overflow-y").parse(c);
+                              return Longhands{{id(U"overflow-x"), *x}, {id(U"overflow-y"), y ? *y : *x}};
+                          }};
 
         m[U"gap"] = {ids_of({U"row-gap", U"column-gap"}), [](Cursor& c) -> std::optional<Longhands> {
                          auto row = prop(U"row-gap").parse(c);

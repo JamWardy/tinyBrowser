@@ -48,6 +48,10 @@ struct Intrinsic {
 };
 Intrinsic intrinsic_widths(const BlockBox& box, bool use_width = true);
 
+paint::FontId font_of(const css::ComputedStyle& s);
+// The height a line of this style's text takes.
+double line_height_of(const css::ComputedStyle& s);
+
 // From the box's border box top, if it has a line anywhere.
 std::optional<double> first_baseline(const BlockBox& box);
 

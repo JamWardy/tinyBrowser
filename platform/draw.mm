@@ -1,5 +1,6 @@
 // Drawing the display list with CoreGraphics and CoreText.
 
+#import <AppKit/AppKit.h>
 #import <CoreGraphics/CoreGraphics.h>
 
 #include <algorithm>
@@ -153,6 +154,88 @@ void draw_border(CGContextRef context, const paint::DrawBorder& b) {
     CGContextRestoreGState(context);
 }
 
+void set_fill_ns(CGContextRef context, NSColor* colour) {
+    NSColor* rgb = [colour colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+    CGContextSetRGBFillColor(context, rgb.redComponent, rgb.greenComponent, rgb.blueComponent, rgb.alphaComponent);
+}
+
+void set_stroke_ns(CGContextRef context, NSColor* colour) {
+    NSColor* rgb = [colour colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+    CGContextSetRGBStrokeColor(context, rgb.redComponent, rgb.greenComponent, rgb.blueComponent, rgb.alphaComponent);
+}
+
+// A checkbox: a rounded square with a grey border, filled with the
+// accent colour and a white tick when checked. A radio: a circle, with
+// a white dot when checked.
+void draw_control(CGContextRef context, const paint::DrawControl& c) {
+    using Kind = paint::DrawControl::Kind;
+    CGContextSaveGState(context);
+    if (c.disabled) CGContextSetAlpha(context, 0.5);
+    paint::Rect r = c.rect;
+    if (c.kind == Kind::SelectArrow) {
+        // A small chevron, centred in its space.
+        double cx = r.x + r.width / 2, cy = r.y + r.height / 2;
+        set_stroke(context, c.colour);
+        CGContextSetLineWidth(context, 1.5);
+        CGContextMoveToPoint(context, cx - 3.5, cy - 1.75);
+        CGContextAddLineToPoint(context, cx, cy + 1.75);
+        CGContextAddLineToPoint(context, cx + 3.5, cy - 1.75);
+        CGContextStrokePath(context);
+        CGContextRestoreGState(context);
+        return;
+    }
+    double size = std::min(r.width, r.height);
+    CGRect box = CGRectMake(r.x + (r.width - size) / 2 + 0.5, r.y + (r.height - size) / 2 + 0.5, size - 1, size - 1);
+    CGPathRef path = c.kind == Kind::Radio ? CGPathCreateWithEllipseInRect(box, nullptr)
+                                           : CGPathCreateWithRoundedRect(box, 2, 2, nullptr);
+    if (c.checked) {
+        set_fill_ns(context, NSColor.controlAccentColor);
+        CGContextAddPath(context, path);
+        CGContextFillPath(context);
+        CGContextSetRGBFillColor(context, 1, 1, 1, 1);
+        CGContextSetRGBStrokeColor(context, 1, 1, 1, 1);
+        if (c.kind == Kind::Radio) {
+            double dot = size * 0.4;
+            CGContextFillEllipseInRect(context, CGRectMake(CGRectGetMidX(box) - dot / 2, CGRectGetMidY(box) - dot / 2,
+                                                           dot, dot));
+        } else {
+            CGContextSetLineWidth(context, 1.75);
+            CGContextSetLineCap(context, kCGLineCapRound);
+            CGContextSetLineJoin(context, kCGLineJoinRound);
+            double x = box.origin.x, y = box.origin.y, s = box.size.width;
+            CGContextMoveToPoint(context, x + s * 0.22, y + s * 0.52);
+            CGContextAddLineToPoint(context, x + s * 0.42, y + s * 0.72);
+            CGContextAddLineToPoint(context, x + s * 0.78, y + s * 0.3);
+            CGContextStrokePath(context);
+        }
+    } else {
+        CGContextSetRGBFillColor(context, 1, 1, 1, 1);
+        CGContextAddPath(context, path);
+        CGContextFillPath(context);
+        CGContextSetRGBStrokeColor(context, 0x76 / 255.0, 0x76 / 255.0, 0x76 / 255.0, 1);
+        CGContextSetLineWidth(context, 1);
+        CGContextAddPath(context, path);
+        CGContextStrokePath(context);
+    }
+    CGPathRelease(path);
+    CGContextRestoreGState(context);
+}
+
+// outline: auto: a 2px ring just outside the rectangle, in macOS's
+// keyboard focus colour.
+void draw_focus_ring(CGContextRef context, const paint::DrawFocusRing& f) {
+    CGContextSaveGState(context);
+    set_stroke_ns(context, NSColor.keyboardFocusIndicatorColor);
+    CGContextSetLineWidth(context, 2);
+    paint::Radii radii = f.radii;
+    for (double& r : radii) r = r > 0 ? r + 1 : 0;
+    CGPathRef path = rounded_rect({f.rect.x - 1, f.rect.y - 1, f.rect.width + 2, f.rect.height + 2}, radii);
+    CGContextAddPath(context, path);
+    CGContextStrokePath(context);
+    CGPathRelease(path);
+    CGContextRestoreGState(context);
+}
+
 }  // namespace
 
 void draw(CGContextRef context, const paint::DisplayList& list, double top, double bottom) {
@@ -179,9 +262,18 @@ void draw(CGContextRef context, const paint::DisplayList& list, double top, doub
             CGContextSaveGState(context);
             CGContextSetAlpha(context, o->opacity);
             CGContextBeginTransparencyLayer(context, nullptr);
-        } else {
+        } else if (std::holds_alternative<paint::EndOpacity>(command)) {
             CGContextEndTransparencyLayer(context);
             CGContextRestoreGState(context);
+        } else if (auto* c = std::get_if<paint::BeginClip>(&command)) {
+            CGContextSaveGState(context);
+            CGContextClipToRect(context, CGRectMake(c->rect.x, c->rect.y, c->rect.width, c->rect.height));
+        } else if (std::holds_alternative<paint::EndClip>(command)) {
+            CGContextRestoreGState(context);
+        } else if (auto* c = std::get_if<paint::DrawControl>(&command)) {
+            draw_control(context, *c);
+        } else if (auto* f = std::get_if<paint::DrawFocusRing>(&command)) {
+            draw_focus_ring(context, *f);
         }
     }
 }

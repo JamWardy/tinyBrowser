@@ -40,6 +40,17 @@ const Element* Node::as_element() const {
     return type_ == Type::Element ? static_cast<const Element*>(this) : nullptr;
 }
 
+Element* Node::shadow_host() const {
+    const Node* n = this;
+    while (n->parent_) n = n->parent_;
+    return n->type_ == Type::ShadowRoot ? static_cast<const ShadowRoot*>(n)->host() : nullptr;
+}
+
+ShadowRoot* Element::attach_shadow() {
+    if (!shadow_root_) shadow_root_ = document().create<ShadowRoot>(this);
+    return shadow_root_;
+}
+
 std::optional<std::u32string> Element::attribute(std::u32string_view name) const {
     for (const auto& a : attributes_)
         if (a.ns == Namespace::None && a.local_name == name) return a.value;

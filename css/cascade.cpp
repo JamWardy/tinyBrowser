@@ -186,11 +186,16 @@ private:
         for (int side = 0; side < 4; side++)
             if (style->border_style[side] == BorderStyle::None || style->border_style[side] == BorderStyle::Hidden)
                 style->border_width[side] = 0;
+        if (style->outline_style == OutlineStyle::None) style->outline_width = 0;
 
         const ComputedStyle& done = *style;
         styles_[&element] = std::move(style);
         for (const dom::Node* child : element.children())
             if (const dom::Element* e = child->as_element()) compute(*e, done);
+        // A shadow tree's elements inherit from their host.
+        if (const dom::ShadowRoot* shadow = element.shadow_root())
+            for (const dom::Node* child : shadow->children())
+                if (const dom::Element* e = child->as_element()) compute(*e, done);
     }
 
     // False if the property should take its inherited or initial value.
@@ -283,7 +288,7 @@ private:
             for (const StyleRule& rule : sheet.rules) {
                 std::optional<Specificity> best;
                 for (const ComplexSelector& selector : rule.selectors)
-                    if (matches(selector, element)) best = std::max(best.value_or(Specificity{}), specificity(selector));
+                    if (matches(selector, element, sheet.origin == Origin::UserAgent)) best = std::max(best.value_or(Specificity{}), specificity(selector));
                 if (best) {
                     for (const auto& d : rule.declarations)
                         matched.push_back({{origin_importance(sheet.origin, d.important), false, *best, order}, sheet.origin, &d});

@@ -39,6 +39,8 @@ struct PseudoClass {
         Root, Empty, FirstChild, LastChild, OnlyChild, NthChild, NthLastChild,
         FirstOfType, LastOfType, OnlyOfType, NthOfType, NthLastOfType,
         Link, AnyLink, Checked, Disabled, Enabled, Not, Is, Where,
+        Focus, FocusVisible, FocusWithin, PlaceholderShown, Required, Optional, ReadOnly, ReadWrite,
+        Valid, Invalid, UserValid, UserInvalid,
     };
     Kind kind;
     Nth nth;
@@ -56,6 +58,10 @@ struct ComplexSelector {
     enum class Combinator { Descendant, Child, NextSibling, SubsequentSibling };
     std::vector<CompoundSelector> compounds;
     std::vector<Combinator> combinators;
+    // A pseudo-element at its end, such as "placeholder": it then
+    // matches that part of a user-agent shadow tree whose host the rest
+    // matches.
+    std::u32string pseudo_element;
 };
 
 // IDs, then classes, attributes and pseudo-classes, then types.
@@ -68,8 +74,10 @@ struct Specificity {
 // invalid or unsupported, which drops the whole rule.
 std::optional<SelectorList> parse_selector_list(const std::vector<ComponentValue>& prelude);
 
-// Whether a selector matches an element.
-bool matches(const ComplexSelector& selector, const dom::Element& element);
+// Whether a selector matches an element. In a user-agent shadow tree,
+// only the default style sheet's selectors match, besides those ending
+// in a pseudo-element.
+bool matches(const ComplexSelector& selector, const dom::Element& element, bool user_agent);
 
 Specificity specificity(const ComplexSelector& selector);
 

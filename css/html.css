@@ -120,7 +120,9 @@ legend { padding-left: 2px; padding-right: 2px; }
 details, summary { display: block; }
 
 /* Form controls, as Chrome's html.css has them without its newer
-   appearance: base styles. */
+   appearance: base styles. Chrome centres a control's contents with
+   its internal -internal-align-content-block; align-content does it
+   here. */
 input, textarea, select, button {
   margin: 0;
   color: FieldText;
@@ -136,14 +138,58 @@ input {
   border: 2px inset #767676;
   background-color: Field;
 }
+input:not([type="file" i], [type="image" i], [type="checkbox" i], [type="radio" i]) {
+  align-content: center;
+}
+input:not([type="range" i], [type="checkbox" i], [type="radio" i]) {
+  overflow: clip !important;
+}
+input[type="password" i] { -webkit-text-security: disc !important; }
+input[type="search" i] { box-sizing: border-box; }
+/* Chrome's theme draws checkboxes and radios with no border, padding
+   or background of their own; the reset is written here. */
+input[type="checkbox" i] {
+  box-sizing: border-box;
+  margin: 3px 3px 3px 4px;
+  padding: 0;
+  border: initial;
+  background-color: initial;
+}
+input[type="radio" i] {
+  box-sizing: border-box;
+  margin: 3px 3px 0 5px;
+  padding: 0;
+  border: initial;
+  background-color: initial;
+}
 textarea {
   white-space: pre-wrap;
   font-family: monospace;
   border: 1px solid #767676;
   background-color: Field;
   padding: 2px;
+  /* Its text scrolls inside it. */
+  overflow: auto;
 }
-button {
+::placeholder {
+  -webkit-text-security: none;
+  color: #757575;
+}
+input::placeholder {
+  line-height: initial !important;
+  white-space: pre;
+  overflow: hidden;
+}
+/* The placeholder is hidden once there's text; Blink sets this from
+   C++. */
+:not(:placeholder-shown)::placeholder { display: none !important; }
+/* The inner editor, styled from C++ in Blink. */
+::-internal-inner-editor { display: block; overflow: hidden; }
+input::-internal-inner-editor { white-space: pre; }
+input[type="button" i], input[type="submit" i], input[type="reset" i] {
+  white-space: pre;
+}
+input[type="button" i], input[type="submit" i], input[type="reset" i], button {
   box-sizing: border-box;
   text-align: center;
   padding: 1px 6px;
@@ -151,3 +197,40 @@ button {
   background-color: ButtonFace;
   color: ButtonText;
 }
+button { align-content: center; }
+select {
+  box-sizing: border-box;
+  white-space: pre;
+  color: FieldText;
+  background-color: Field;
+  border: 1px solid #767676;
+  border-radius: 0;
+}
+/* The select's label, with Blink's theme padding: 4px at the start,
+   and 1px and a 15px arrow at the end. */
+::-internal-menu-list-inner {
+  display: block;
+  overflow: hidden;
+  padding: 1px 16px 1px 4px;
+}
+
+/* Disabled controls. */
+input:disabled, textarea:disabled {
+  background-color: rgba(239, 239, 239, 0.3);
+  color: #545454;
+}
+input[type="button" i]:disabled, input[type="submit" i]:disabled,
+input[type="reset" i]:disabled, button:disabled {
+  background-color: rgba(239, 239, 239, 0.3);
+  border-color: rgba(118, 118, 118, 0.3);
+  color: rgba(16, 16, 16, 0.3);
+}
+input[type="checkbox" i]:disabled, input[type="radio" i]:disabled { background-color: initial; }
+select:disabled { opacity: 0.7; }
+
+/* Focus rings (Chrome's "states" rules). */
+:focus-visible { outline: auto 1px -webkit-focus-ring-color; }
+html:focus-visible, body:focus-visible { outline: none; }
+input:focus-visible, textarea:focus-visible, select:focus-visible { outline-offset: 0; }
+input[type="checkbox" i]:focus-visible, input[type="radio" i]:focus-visible { outline-offset: 2px; }
+a:any-link:focus-visible { outline-offset: 1px; }

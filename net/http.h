@@ -32,7 +32,22 @@ struct Response {
     std::optional<std::string> header(std::string_view name) const;
 };
 
-// GETs url, following redirects as DESIGN.md says. Throws NetworkError.
+struct Request {
+    std::string method = "GET";
+    Url url;
+    // Besides Host, Accept, User-Agent and Connection, which are always
+    // sent, and Content-Length, sent with a body.
+    std::vector<Header> headers;
+    std::optional<std::string> body;
+};
+
+// Sends the request, following redirects as DESIGN.md says. Throws
+// NetworkError.
+Response fetch(Request request);
 Response fetch(const Url& url);
+
+// An origin's serialisation, as the Origin header carries it:
+// "http://localhost:8080".
+std::string serialise_origin(const Url& url);
 
 }  // namespace net

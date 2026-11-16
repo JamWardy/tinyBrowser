@@ -5,6 +5,8 @@
 
 #include "html/tree_builder.h"
 
+#include "forms/elements.h"
+
 #include <algorithm>
 #include <initializer_list>
 #include <string_view>
@@ -400,8 +402,13 @@ private:
     }
 
     Element* create_element(const std::u32string& name, Namespace ns, std::vector<dom::Attribute> attributes) {
-        Element* element = doc_.create<Element>(ns, name);
+        Element* element = forms::create_element(doc_, ns, name);
         for (auto& a : attributes) element->append_attribute(std::move(a));
+        // A form control the parser makes inside a form belongs to it,
+        // unless a form attribute says otherwise.
+        if (auto* control = dynamic_cast<forms::Control*>(element);
+            control && form_ && !template_on_stack() && !control->has_attribute(U"form"))
+            control->set_parser_form(static_cast<forms::FormElement*>(form_));
         if (element->is_html(U"template")) element->set_template_contents(doc_.create<dom::DocumentFragment>());
         return element;
     }

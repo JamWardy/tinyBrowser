@@ -14,10 +14,13 @@ enum class Namespace { None, Html, Svg, MathMl, XLink, Xml, Xmlns };
 
 class Document;
 class Element;
+class ShadowRoot;
 
 class Node {
 public:
-    enum class Type { Document, DocumentType, DocumentFragment, Element, Text, Comment, ProcessingInstruction };
+    enum class Type {
+        Document, DocumentType, DocumentFragment, ShadowRoot, Element, Text, Comment, ProcessingInstruction,
+    };
 
     virtual ~Node() = default;
     Node(const Node&) = delete;
@@ -41,6 +44,9 @@ public:
 
     Element* as_element();
     const Element* as_element() const;
+
+    // The shadow host of the shadow tree this node is in, if it's in one.
+    Element* shadow_host() const;
 
 protected:
     Node(Type type, Document* document) : type_(type), document_(document) {}
@@ -84,11 +90,33 @@ public:
     DocumentFragment* template_contents() const { return template_contents_; }
     void set_template_contents(DocumentFragment* contents) { template_contents_ = contents; }
 
+    // The user-agent shadow root a form control draws its contents
+    // from, which takes the place of its children when it's shown.
+    ShadowRoot* shadow_root() const { return shadow_root_; }
+    ShadowRoot* attach_shadow();
+
+    // For an element in a user-agent shadow tree, the pseudo-element
+    // name style sheets reach it by (Blink's shadow pseudo ID), such as
+    // "placeholder"; else empty.
+    const std::u32string& shadow_pseudo() const { return shadow_pseudo_; }
+    void set_shadow_pseudo(std::u32string name) { shadow_pseudo_ = std::move(name); }
+
 private:
     Namespace ns_;
     std::u32string local_name_;
     std::vector<Attribute> attributes_;
     DocumentFragment* template_contents_ = nullptr;
+    ShadowRoot* shadow_root_ = nullptr;
+    std::u32string shadow_pseudo_;
+};
+
+class ShadowRoot : public Node {
+public:
+    ShadowRoot(Document* document, Element* host) : Node(Type::ShadowRoot, document), host_(host) {}
+    Element* host() const { return host_; }
+
+private:
+    Element* host_;
 };
 
 class DocumentType : public Node {
@@ -141,6 +169,15 @@ public:
     }
 
     Element* document_element() const;
+
+    // The element with focus, if any, and whether it shows that it has
+    // it (:focus-visible).
+    Element* focused() const { return focused_; }
+    bool focus_visible() const { return focus_visible_; }
+    void set_focus(Element* element, bool visible) {
+        focused_ = element;
+        focus_visible_ = element && visible;
+    }
     // The first title element's text, with whitespace stripped and
     // collapsed, as the HTML spec's document.title does.
     std::u32string title() const;
@@ -149,6 +186,8 @@ private:
     net::Url url_;
     Mode mode_ = Mode::NoQuirks;
     std::vector<std::unique_ptr<Node>> nodes_;
+    Element* focused_ = nullptr;
+    bool focus_visible_ = false;
 };
 
 }  // namespace dom

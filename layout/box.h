@@ -45,6 +45,7 @@ struct TextRun {
     const css::ComputedStyle* style;
     const dom::Element* link;  // the a or area with an href it's in
     std::vector<Decoration> decorations;
+    const dom::Text* node = nullptr;
 };
 struct LineBreak {
     const css::ComputedStyle* style;
@@ -71,10 +72,15 @@ struct TextFragment {
     std::u32string text;
     paint::FontId font;
     const TextRun* run;
+    size_t start;  // where its text starts in the run's
 };
 
 struct Line {
     double top = 0, height = 0, baseline = 0;
+    // The part of its block's text it holds, as offsets into its runs'
+    // text: what a text control's caret is placed by, as its inner
+    // editor has one run.
+    size_t text_start = 0, text_end = 0;
     std::vector<TextFragment> fragments;
     std::vector<BlockBox*> atomics;
 };

@@ -9,9 +9,11 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <limits>
 #include <set>
 
+#include "forms/elements.h"
 #include "platform/platform.h"
 
 namespace layout {
@@ -70,20 +72,25 @@ LineMetrics line_metrics(const css::ComputedStyle& s) {
 // Whitespace processing's first phase turns inline content into atoms:
 // words, collapsible spaces (where lines may break), preserved spaces,
 // tabs, forced breaks, inline boxes' edges and atomic inlines.
+// Each knows where it is in its run's text, for placing a caret.
 struct Word {
     std::u32string text;
     const TextRun* run;
+    size_t start;
 };
 struct Space {
     const TextRun* run;
     bool preserved;  // white-space: pre or pre-wrap; never removed
     bool breaks;     // a line may break after it
+    size_t offset;
 };
 struct Tab {
     const TextRun* run;
+    size_t offset;
 };
 struct ForcedBreak {
     const css::ComputedStyle* style;
+    size_t offset;  // of the newline, or 0 for a <br>
 };
 struct EdgeStart {
     InlineBox* box;
@@ -116,29 +123,29 @@ std::vector<Atom> make_atoms(const std::vector<InlineItem>& content) {
                     // Spaces before a kept newline go too, in pre-line.
                     if (ws == W::PreLine)
                         while (!atoms.empty() && std::holds_alternative<Space>(atoms.back())) atoms.pop_back();
-                    atoms.push_back(ForcedBreak{run->style});
+                    atoms.push_back(ForcedBreak{run->style, i});
                     after_collapsible = ws == W::PreLine;
                 } else if (c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f') {
                     if (collapse_spaces) {
-                        if (!after_collapsible) atoms.push_back(Space{run, false, ws != W::Nowrap});
+                        if (!after_collapsible) atoms.push_back(Space{run, false, ws != W::Nowrap, i});
                         after_collapsible = true;
                     } else if (c == '\t') {
-                        atoms.push_back(Tab{run});
+                        atoms.push_back(Tab{run, i});
                         after_collapsible = false;
                     } else {
-                        atoms.push_back(Space{run, true, ws == W::PreWrap});
+                        atoms.push_back(Space{run, true, ws == W::PreWrap, i});
                         after_collapsible = false;
                     }
                 } else {
                     if (auto* word = atoms.empty() ? nullptr : std::get_if<Word>(&atoms.back()); word && word->run == run)
                         word->text += c;
                     else
-                        atoms.push_back(Word{std::u32string(1, c), run});
+                        atoms.push_back(Word{std::u32string(1, c), run, i});
                     after_collapsible = false;
                 }
             }
         } else if (auto* br = std::get_if<LineBreak>(&item)) {
-            atoms.push_back(ForcedBreak{br->style});
+            atoms.push_back(ForcedBreak{br->style, 0});
             after_collapsible = true;
         } else if (auto* start = std::get_if<InlineStart>(&item)) {
             atoms.push_back(EdgeStart{start->box, start->edge});
@@ -189,7 +196,9 @@ public:
                 if (auto* s = std::get_if<Space>(&a)) {
                     place_space(*s);
                 } else {
-                    finish_line(true, std::get<ForcedBreak>(a).style);
+                    const auto& forced = std::get<ForcedBreak>(a);
+                    finish_line(true, forced.style);
+                    offset_ = forced.offset + 1;
                     start_line();
                 }
                 i++;
@@ -242,6 +251,7 @@ private:
     void start_line() {
         line_ = Line{};
         line_.top = y_;
+        line_.text_start = offset_;
         x_ = 0;
         has_content_ = false;
         pending_space_ = nullptr;
@@ -258,8 +268,9 @@ private:
     }
 
     void place_space(const Space& s) {
+        offset_ = s.offset + 1;
         if (s.preserved) {
-            add_text(U" ", s.run);
+            add_text(U" ", s.run, s.offset);
             return;
         }
         // A collapsible space at a line's start goes; one at its end
@@ -267,6 +278,7 @@ private:
         if (has_content_) {
             pending_space_ = s.run;
             pending_space_width_ = space_width(*s.run->style);
+            pending_space_offset_ = s.offset;
         }
     }
 
@@ -274,16 +286,18 @@ private:
         if (!pending_space_) return;
         const TextRun* run = pending_space_;
         pending_space_ = nullptr;
-        add_text(U" ", run);
+        add_text(U" ", run, pending_space_offset_);
     }
 
     void place_atom(const Atom& a) {
         if (auto* word = std::get_if<Word>(&a)) {
             flush_pending_space();
-            add_text(word->text, word->run);
+            add_text(word->text, word->run, word->start);
+            offset_ = word->start + word->text.size();
         } else if (auto* s = std::get_if<Space>(&a)) {
             place_space(*s);
         } else if (auto* tab = std::get_if<Tab>(&a)) {
+            offset_ = tab->offset + 1;
             // To the next tab stop, eight spaces apart, or the one after
             // if that's under half a space away.
             double space = space_width(*tab->run->style);
@@ -318,9 +332,15 @@ private:
             double width = atomic_margin_width(atomic);
             atomic.x = content_left_ + x_ + atomic.margin[kLeft];
             line_.atomics.push_back(&atomic);
-            // Its baseline is its last line's; with none, its bottom
-            // margin edge (CSS 2.1 section 10.8.1).
-            double baseline = last_baseline(atomic).value_or(atomic.height + atomic.margin[kBottom]);
+            // Its baseline is its last line's; with none, or if it's a
+            // scroll container, its bottom margin edge (CSS 2.1 section
+            // 10.8.1). One that only clips keeps its text's.
+            using O = css::Overflow;
+            auto scrolls = [](O o) { return o == O::Hidden || o == O::Scroll || o == O::Auto; };
+            std::optional<double> own = scrolls(atomic.style->overflow_x) || scrolls(atomic.style->overflow_y)
+                                            ? std::nullopt
+                                            : last_baseline(atomic);
+            double baseline = own.value_or(atomic.height + atomic.margin[kBottom]);
             atomic_baselines_.push_back({&atomic, baseline});
             include_metrics({baseline + atomic.margin[kTop], atomic.height + atomic.margin[kBottom] - baseline});
             x_ += width;
@@ -328,15 +348,16 @@ private:
         }
     }
 
-    void add_text(const std::u32string& text, const TextRun* run) {
+    void add_text(const std::u32string& text, const TextRun* run, size_t start) {
         paint::FontId font = font_of(*run->style);
         double w = platform::text_width(font, text);
         auto& fragments = line_.fragments;
-        if (!fragments.empty() && fragments.back().run == run && fragments.back().x + fragments.back().width == x_) {
+        if (!fragments.empty() && fragments.back().run == run && fragments.back().x + fragments.back().width == x_ &&
+            fragments.back().start + fragments.back().text.size() == start) {
             fragments.back().text += text;
             fragments.back().width += w;
         } else {
-            fragments.push_back({x_, w, text, font, run});
+            fragments.push_back({x_, w, text, font, run, start});
         }
         include_metrics(line_metrics(*run->style));
         x_ += w;
@@ -366,6 +387,7 @@ private:
             return;
         }
         if (forced) include_metrics(line_metrics(*forced));
+        line_.text_end = offset_;
         line_.height = above_ + below_;
         line_.baseline = line_.top + above_;
 
@@ -435,6 +457,8 @@ private:
     bool has_content_ = false;
     const TextRun* pending_space_ = nullptr;
     double pending_space_width_ = 0;
+    size_t pending_space_offset_ = 0;
+    size_t offset_ = 0;  // how far into the text the lines have got
     Line line_;
     std::vector<OpenBox> open_;
     std::vector<Piece> pieces_;
@@ -446,11 +470,152 @@ public:
         // An inline table's baseline is its first row's.
         if (box.table_role == BlockBox::TableRole::Wrapper) return box.own_baseline;
         if (!box.lines.empty()) return box.lines.back().baseline;
+        if (box.own_baseline && box.children.empty()) return box.own_baseline;
         for (auto it = box.children.rbegin(); it != box.children.rend(); ++it)
             if (auto b = last_baseline(**it)) return *b + (*it)->y;
         return std::nullopt;
     }
 };
+
+// ---- Form controls -----------------------------------------------------------
+
+std::optional<long> positive_integer_attribute(const dom::Element& e, std::u32string_view name) {
+    auto v = e.attribute(name);
+    if (!v) return std::nullopt;
+    size_t i = 0;
+    while (i < v->size() && ((*v)[i] == ' ' || (*v)[i] == '\t' || (*v)[i] == '\n' || (*v)[i] == '\f' || (*v)[i] == '\r'))
+        i++;
+    if (i < v->size() && (*v)[i] == '+') i++;
+    long n = 0;
+    size_t start = i;
+    while (i < v->size() && (*v)[i] >= '0' && (*v)[i] <= '9' && n < 1'000'000) n = n * 10 + ((*v)[i++] - '0');
+    if (i == start || n == 0) return std::nullopt;
+    return n;
+}
+
+// Blink's average and maximum character widths for sizing text
+// controls (its layout_text_control::GetAvgCharWidth, and on macOS its
+// SimpleFontData: the width of "x", and the ascent). Fonts whose
+// average width Blink doesn't trust use the width of "0" and no
+// maximum.
+struct CharWidths {
+    double average, maximum;
+};
+CharWidths char_widths(const css::ComputedStyle& s) {
+    static const char32_t* const kInvalid[] = {
+        U"American Typewriter", U"Arial Hebrew", U"Chalkboard", U"Cochin", U"Corsiva Hebrew", U"Courier",
+        U"Euphemia UCAS", U"Geneva", U"Gill Sans", U"Hei", U"Helvetica", U"Hoefler Text", U"InaiMathi", U"Kai",
+        U"Lucida Grande", U"Marker Felt", U"Monaco", U"Mshtakan", U"New Peninim MT", U"Osaka", U"Raanana",
+        U"STHeiti", U"Symbol", U"Times", U"Apple Braille", U"Apple LiGothic", U"Apple LiSung", U"Apple Symbols",
+        U"AppleGothic", U"AppleMyungjo"};
+    paint::FontId font = font_of(s);
+    std::u32string family = s.font_family.empty() ? U"serif" : s.font_family[0].name;
+    if (!s.font_family.empty() && s.font_family[0].generic) {
+        // The generic families as tinybrowser maps them.
+        if (family == U"serif") family = U"Times";
+        else if (family == U"sans-serif") family = U"Helvetica";
+        else if (family == U"monospace") family = U"Menlo";
+    }
+    for (const char32_t* name : kInvalid)
+        if (family == name) return {platform::text_width(font, U"0"), 0};
+    double x = platform::text_width(font, U"x");
+    return {std::max(x, std::round(x)), platform::font_metrics(font).ascent};
+}
+
+// The number of characters Blink sizes a number field for when it has
+// min and max: the most digits before and after the point among min,
+// max and step (its NumberInputType::GetSizeWithDecoration).
+std::optional<long> number_field_size(const forms::InputElement& input) {
+    auto step = input.attribute(U"step");
+    if (step) {
+        std::u32string lower;
+        for (char32_t c : *step) lower += c >= 'A' && c <= 'Z' ? c + 0x20 : c;
+        if (lower == U"any") return std::nullopt;
+    }
+    auto min = input.attribute(U"min"), max = input.attribute(U"max");
+    if (!min || !max || !forms::parse_number(*min) || !forms::parse_number(*max)) return std::nullopt;
+    std::u32string step_text = step && forms::parse_number(*step) ? *step : U"1";
+    long before = 0, after = 0;
+    for (const std::u32string& text : {*min, *max, step_text}) {
+        double v = *forms::parse_number(text);
+        char buffer[64];
+        std::snprintf(buffer, sizeof buffer, "%.15g", std::fabs(v));
+        std::string digits = buffer;
+        size_t point = digits.find('.');
+        long b = static_cast<long>(point == std::string::npos ? digits.size() : point) + (v < 0 ? 1 : 0);
+        long a = point == std::string::npos ? 0 : static_cast<long>(digits.size() - point - 1);
+        before = std::max(before, b);
+        after = std::max(after, a);
+    }
+    return before + after + (after ? 1 : 0);
+}
+
+const BlockBox* child_for(const BlockBox& box, const dom::Element* element) {
+    for (const auto& child : box.children)
+        if (child->element == element) return child.get();
+    return nullptr;
+}
+
+double line_height_of(const css::ComputedStyle& s) {
+    LineMetrics m = line_metrics(s);
+    return m.above + m.below;
+}
+
+// A control's content-box size where its width or height is auto, as
+// Blink's DefaultIntrinsicContentInlineSize and BlockSize give it.
+struct ControlSize {
+    std::optional<double> width, height;
+};
+ControlSize control_size(const BlockBox& box) {
+    const dom::Element* e = box.element;
+    if (!e) return {};
+    const auto& s = *box.style;
+    if (auto* input = dynamic_cast<const forms::InputElement*>(e)) {
+        using T = forms::InputType;
+        if (input->type() == T::Checkbox || input->type() == T::Radio) return {13, 13};
+        if (!input->is_text_field()) return {};
+        long size = positive_integer_attribute(*input, U"size").value_or(20);
+        if (input->type() == T::Number)
+            if (auto n = number_field_size(*input)) size = *n;
+        CharWidths w = char_widths(s);
+        double width = w.average * size;
+        if (w.maximum > w.average) width += w.maximum - w.average;
+        const BlockBox* editor = child_for(box, input->inner_editor());
+        return {std::ceil(width), line_height_of(editor ? *editor->style : s)};
+    }
+    if (auto* textarea = dynamic_cast<const forms::TextAreaElement*>(e)) {
+        long cols = positive_integer_attribute(*textarea, U"cols").value_or(20);
+        long rows = positive_integer_attribute(*textarea, U"rows").value_or(2);
+        const BlockBox* editor = child_for(box, textarea->inner_editor());
+        return {std::ceil(char_widths(s).average * cols), line_height_of(editor ? *editor->style : s) * rows};
+    }
+    if (auto* select = dynamic_cast<const forms::SelectElement*>(e)) {
+        paint::FontId font = font_of(s);
+        double widest = 0;
+        for (const forms::OptionElement* option : select->options())
+            widest = std::max(widest, platform::text_width(font, option->label()));
+        const auto& m = platform::font_metrics(font);
+        return {std::ceil(widest) + 4 + 1 + 15, m.ascent + m.descent + 2};
+    }
+    return {};
+}
+
+// Form controls in normal flow take their own width, not their
+// containing block's, as Chrome's do.
+bool is_control(const BlockBox& box) {
+    return dynamic_cast<const forms::Control*>(box.element) != nullptr;
+}
+
+// Moves a block's contents down, for align-content.
+void shift_contents(BlockBox& box, double dy) {
+    for (auto& child : box.children) child->y += dy;
+    for (auto& line : box.lines) {
+        line.top += dy;
+        line.baseline += dy;
+        for (BlockBox* atomic : line.atomics) atomic->y += dy;
+    }
+    for (auto& piece : box.inline_pieces) piece.rect.y += dy;
+}
 
 // ---- Blocks ----------------------------------------------------------------
 
@@ -593,6 +758,12 @@ ContentResult layout_contents(BlockBox& box, std::optional<double> content_heigh
     for (auto& child : box.children) {
         BlockResult r = layout_block(*child, width, content_height, false);
         child->x = cx + child->margin[kLeft];
+        // A text control's placeholder takes no room: it lies over the
+        // inner editor, as Blink lays it out.
+        if (child->element && child->element->shadow_pseudo() == U"placeholder") {
+            child->y = cy + child->margin[kTop];
+            continue;
+        }
         if (first && top_joins) {
             // The child's top margin joins the parent's.
             CollapsedMargin joined = r.top;
@@ -638,8 +809,8 @@ BlockResult layout_block(BlockBox& box, double cb_width, std::optional<double> c
         solve_width(box, cb_width, std::max(0.0, *size->width - frame));
         box.margin[kLeft] = resolve(s.margin[kLeft], cb_width).value_or(0);
         box.margin[kRight] = resolve(s.margin[kRight], cb_width).value_or(0);
-    } else if (new_context && is_atomic_inline(box) &&
-        std::holds_alternative<css::Auto>(s.width)) {
+    } else if (((new_context && is_atomic_inline(box)) || is_control(box)) &&
+               std::holds_alternative<css::Auto>(s.width)) {
         // Shrink-to-fit (CSS 2.1 section 10.3.9).
         double frame = box.border[kLeft] + box.padding[kLeft] + box.border[kRight] + box.padding[kRight];
         double margins = resolve(s.margin[kLeft], cb_width).value_or(0) + resolve(s.margin[kRight], cb_width).value_or(0);
@@ -671,11 +842,34 @@ BlockResult layout_block(BlockBox& box, double cb_width, std::optional<double> c
     bool bottom_joins = !context && frame_bottom == 0 && !height;
     ContentResult content = layout_contents(box, height, top_joins, bottom_joins);
 
-    double h = height ? *height : content.height;
+    // A text control's inner editor is scrolled by its scroll offsets,
+    // and is always at least a line tall, with a line more after a final
+    // newline, as the placeholder break Blink adds gives it.
+    std::optional<double> natural = control_size(box).height;
+    if (box.element && box.element->shadow_pseudo() == U"-internal-inner-editor")
+        if (auto* control = dynamic_cast<const forms::TextControl*>(box.element->shadow_host())) {
+            for (auto& line : box.lines) {
+                line.top -= control->scroll_y;
+                line.baseline -= control->scroll_y;
+                for (auto& f : line.fragments) f.x -= control->scroll_x;
+            }
+            double line = line_height_of(s);
+            bool final_newline = !control->text().empty() && control->text().back() == '\n';
+            natural = std::max(line, content.height + (final_newline ? line : 0));
+            // Empty, its baseline is still its one line's.
+            box.own_baseline.reset();
+            if (box.lines.empty()) box.own_baseline = box.border[kTop] + box.padding[kTop] + line_metrics(s).above;
+        }
+
+    double h = height ? *height : natural ? *natural : content.height;
     if (size && size->height) h = *height;
     else if (auto max = resolve(s.max_height, cb_height); max && h > content_of(*max)) h = content_of(*max);
     if (auto min = resolve(s.min_height, cb_height); min && h < content_of(*min)) h = content_of(*min);
     box.height = h + frame_v;
+    // align-content on a block container (CSS Box Alignment 3).
+    if (s.align_content == css::Alignment::Center && !is_flex_container(box) && !is_grid_container(box) &&
+        h > content.height)
+        shift_contents(box, (h - content.height) / 2);
 
     BlockResult result;
     auto own_top = resolve(s.margin[kTop], cb_width).value_or(0);
@@ -727,6 +921,7 @@ Intrinsic intrinsic_widths(const BlockBox& box, bool use_width) {
         double w = s.box_sizing == css::BoxSizing::BorderBox ? px->v : px->v + frame;
         return {w, w};
     }
+    if (auto natural = control_size(box).width) return {*natural + frame, *natural + frame};
     Intrinsic result{0, 0};
     if (!box.children.empty()) {
         for (const auto& child : box.children) {
@@ -811,19 +1006,6 @@ void layout_tree(BlockBox& root, double viewport_width, double viewport_height) 
     root.x = root.margin[kLeft];
     root.y = root.margin[kTop];
     to_page(root, 0, 0);
-}
-
-const dom::Element* link_at(const BlockBox& box, double x, double y) {
-    for (const auto& child : box.children)
-        if (const dom::Element* link = link_at(*child, x, y)) return link;
-    for (const Line& line : box.lines) {
-        for (const BlockBox* atomic : line.atomics)
-            if (const dom::Element* link = link_at(*atomic, x, y)) return link;
-        if (y < line.top || y >= line.top + line.height) continue;
-        for (const TextFragment& f : line.fragments)
-            if (x >= f.x && x < f.x + f.width) return f.run->link;
-    }
-    return nullptr;
 }
 
 }  // namespace layout
