@@ -8,6 +8,7 @@
 #include "bindings/page.h"
 #include "build/bindings/impl.h"
 #include "forms/submit.h"
+#include "net/fetch.h"
 
 namespace bindings {
 
@@ -71,6 +72,7 @@ void navigate_to(const net::Url& url, bool replace) {
     }
     net::Request request;
     request.url = url;
+    request.origin = net::serialise_origin(current);
     page().hooks.navigate(request, replace);
 }
 
@@ -183,6 +185,47 @@ Navigator* Window_get_navigator(Window& self) { return &self.page->navigator; }
 Window* Window_get_top(Window& self) { return &self; }
 Window* Window_get_parent(Window& self) { return &self; }
 Crypto* Window_get_crypto(Window& self) { return &self.page->crypto; }
+
+// The localStorage and sessionStorage getters (Web Storage 12.2.2 and
+// 12.2.3): no storage for an opaque origin.
+Storage* Window_get_localStorage(Window& self) {
+    Storage& s = self.page->local_storage;
+    if (!s.area) {
+        std::string origin = net::serialise_origin(self.page->document->url());
+        if (origin == "null")
+            throw_dom_exception(u"SecurityError", u"Failed to read the 'localStorage' property from 'Window': Access is denied for this document.");
+        s.area = &storage::local_storage(origin);
+    }
+    return &s;
+}
+Storage* Window_get_sessionStorage(Window& self) {
+    Storage& s = self.page->session_storage;
+    if (!s.area) {
+        std::string origin = net::serialise_origin(self.page->document->url());
+        if (origin == "null")
+            throw_dom_exception(u"SecurityError", u"Failed to read the 'sessionStorage' property from 'Window': Access is denied for this document.");
+        s.area = &self.page->hooks.session_storage(origin);
+    }
+    return &s;
+}
+
+// ---- Storage (Web Storage 12.2.1) ----
+
+uint32_t Storage_get_length(Storage& self) { return static_cast<uint32_t>(self.area->size()); }
+std::optional<std::u16string> Storage_key(Storage& self, uint32_t index) { return self.area->key(index); }
+std::optional<std::u16string> Storage_getItem(Storage& self, std::u16string key) { return self.area->get(key); }
+void Storage_setItem(Storage& self, std::u16string key, std::u16string value) {
+    if (self.area->get(key) == value) return;
+    if (!self.area->set(key, value))
+        throw_dom_exception(u"QuotaExceededError", u"Failed to execute 'setItem' on 'Storage': Setting the value of '" + key + u"' exceeded the quota.");
+}
+void Storage_removeItem(Storage& self, std::u16string key) { self.area->remove(key); }
+void Storage_clear(Storage& self) {
+    if (self.area->size()) self.area->clear();
+}
+std::vector<std::u16string> Storage_supported_names(Storage& self) { return self.area->keys(); }
+void Storage_named_set(Storage& self, const std::u16string& name, std::u16string value) { Storage_setItem(self, name, value); }
+void Storage_named_delete(Storage& self, const std::u16string& name) { Storage_removeItem(self, name); }
 double Window_get_innerWidth(Window& self) { return self.page->hooks.viewport_width(); }
 double Window_get_innerHeight(Window& self) { return self.page->hooks.viewport_height(); }
 double Window_get_scrollX(Window&) { return 0; }
@@ -248,31 +291,68 @@ js::Value Window_structuredClone(Window&, js::Value value) {
     return structured_clone(value, seen);
 }
 
-// fetch (Fetch 5.6), the request run as a task.
+Response* make_response(const net::Response& r);
+
+// fetch (Fetch 5.6): the Request its arguments make, as the Request
+// constructor's steps do, then the fetch run as a task.
 js::Value Window_fetch(Window& self, js::Value input, const dict::RequestInit& init) {
     js::PromiseCapability cap = js::new_promise_capability(js::Value(js::current_realm()->promise_constructor));
     try {
+        auto fail = [](const std::string& message) { js::throw_type_error("Failed to execute 'fetch' on 'Window': " + message); };
         std::u16string url_text = js::to_u16string(input);
         auto url = resolve(url_text);
-        if (!url) js::throw_type_error("Failed to execute 'fetch' on 'Window': Failed to parse URL from " + js::to_utf8(url_text));
+        if (!url) fail("Failed to parse URL from " + js::to_utf8(url_text));
+        if (!url->username.empty() || !url->password.empty())
+            fail("Request cannot be constructed from a URL that includes credentials: " + js::to_utf8(url_text));
         net::Request request;
         request.url = *url;
+        request.origin = net::serialise_origin(self.page->document->url());
+        request.destination = net::Destination::Fetch;
+        request.unsafe_request = true;
+        request.mode = net::Mode::Cors;
+        // An enum member in the init dictionary, as Web IDL converts it.
+        auto member = [&](const std::optional<std::u16string>& value, const char* name, const char* type,
+                          std::initializer_list<const char16_t*> allowed) -> std::optional<std::u16string> {
+            if (!value) return std::nullopt;
+            for (const char16_t* a : allowed)
+                if (*value == a) return value;
+            fail(std::string("Failed to read the '") + name + "' property from 'RequestInit': The provided value '" +
+                 js::to_utf8(*value) + "' is not a valid enum value of type " + type + ".");
+            return std::nullopt;
+        };
+        if (auto mode = member(init.mode, "mode", "RequestMode", {u"navigate", u"same-origin", u"no-cors", u"cors"})) {
+            if (*mode == u"navigate") fail("Cannot construct a Request with a RequestInit whose mode member is set as 'navigate'.");
+            request.mode = *mode == u"same-origin" ? net::Mode::SameOrigin : *mode == u"no-cors" ? net::Mode::NoCors : net::Mode::Cors;
+        }
+        if (auto credentials = member(init.credentials, "credentials", "RequestCredentials", {u"omit", u"same-origin", u"include"}))
+            request.credentials = *credentials == u"omit" ? net::Credentials::Omit
+                                  : *credentials == u"include" ? net::Credentials::Include
+                                                               : net::Credentials::SameOrigin;
         if (init.method) {
-            std::u16string m = *init.method, upper;
-            for (char16_t c : m) upper += c >= 'a' && c <= 'z' ? c - 0x20 : c;
-            for (const char16_t* standard : {u"DELETE", u"GET", u"HEAD", u"OPTIONS", u"POST", u"PUT", u"PATCH"})
+            std::string m = js::to_utf8(*init.method);
+            if (!net::is_header_name(m)) fail("'" + m + "' is not a valid HTTP method.");
+            if (net::is_forbidden_method(m)) fail("'" + m + "' HTTP method is unsupported.");
+            // Normalising a method: these are uppercased.
+            std::string upper = m;
+            for (char& c : upper) c = c >= 'a' && c <= 'z' ? c - 0x20 : c;
+            for (const char* standard : {"DELETE", "GET", "HEAD", "OPTIONS", "POST", "PUT"})
                 if (upper == standard) m = upper;
-            request.method = js::to_utf8(m);
+            request.method = m;
+        }
+        Headers headers;
+        headers.guard = Headers::Guard::Request;
+        if (request.mode == net::Mode::NoCors) {
+            if (!net::is_cors_safelisted_method(request.method)) fail("'" + request.method + "' is unsupported in no-cors mode.");
+            headers.guard = Headers::Guard::RequestNoCors;
         }
         // Headers: a Headers object, pairs, or a record.
-        Headers headers;
         if (!init.headers.is_nullish()) {
             if (auto* h = dynamic_cast<Headers*>(unwrap(init.headers, &kInfo_Headers))) {
-                headers.list = h->list;
+                for (const auto& [k, v] : h->list) headers.append(k, v);
             } else if (init.headers.is_object() && !js::get_method(init.headers, js::symbols().iterator).is_undefined()) {
                 for (js::Value pair : js::iterate_to_list(init.headers)) {
                     js::ValueList kv = js::iterate_to_list(pair);
-                    if (kv.size() != 2) js::throw_type_error("Failed to execute 'fetch' on 'Window': Invalid header pair");
+                    if (kv.size() != 2) fail("Invalid header pair");
                     headers.append(js::to_u16string(kv[0]), js::to_u16string(kv[1]));
                 }
             } else if (init.headers.is_object()) {
@@ -282,19 +362,18 @@ js::Value Window_fetch(Window& self, js::Value input, const dict::RequestInit& i
             }
         }
         if (!init.body.is_nullish()) {
-            if (request.method == "GET" || request.method == "HEAD")
-                js::throw_type_error("Failed to execute 'fetch' on 'Window': Request with GET/HEAD method cannot have body.");
+            if (request.method == "GET" || request.method == "HEAD") fail("Request with GET/HEAD method cannot have body.");
+            std::u16string type;
             if (auto* params = dynamic_cast<URLSearchParams*>(unwrap(init.body, &kInfo_URLSearchParams))) {
                 request.body = js::to_utf8(params->serialise());
-                bool has_type = false;
-                for (auto& [k, v] : headers.list) has_type = has_type || k == u"content-type";
-                if (!has_type) headers.append(u"Content-Type", u"application/x-www-form-urlencoded;charset=UTF-8");
+                type = u"application/x-www-form-urlencoded;charset=UTF-8";
             } else {
                 request.body = js::to_utf8(js::to_u16string(init.body));
-                bool has_type = false;
-                for (auto& [k, v] : headers.list) has_type = has_type || k == u"content-type";
-                if (!has_type) headers.append(u"Content-Type", u"text/plain;charset=UTF-8");
+                type = u"text/plain;charset=UTF-8";
             }
+            bool has_type = false;
+            for (auto& [k, v] : headers.list) has_type = has_type || k == u"content-type";
+            if (!has_type) headers.append(u"Content-Type", type);
         }
         for (auto& [k, v] : headers.list) request.headers.push_back({js::to_utf8(k), js::to_utf8(v)});
         Page* p = self.page;
@@ -306,19 +385,13 @@ js::Value Window_fetch(Window& self, js::Value input, const dict::RequestInit& i
             js::Value resolve = keep->elements[0], reject = keep->elements[1];
             js::heap().remove_roots(root);
             try {
-                net::Response r = net::fetch(request);
-                auto* response = new Response;
-                response->status = r.status;
-                response->status_text = js::to_u16(r.reason);
-                response->url = js::to_u16(r.url.serialise());
-                response->redirected = r.url.serialise() != request.url.serialise();
-                response->body = r.body;
-                response->headers = new Headers;
-                for (const auto& h : r.headers) response->headers->append(js::to_u16(h.name), js::to_u16(h.value));
-                js::Value v = wrap(response, &kInfo_Response);
+                js::Value v = wrap(make_response(net::fetch(request)), &kInfo_Response);
                 p->call_reporting(resolve, js::Value(), js::Args(&v, 1));
             } catch (const net::NetworkError& e) {
-                std::printf("Failed to fetch %s: %s\n", request.url.serialise().c_str(), e.what());
+                if (dynamic_cast<const net::CorsError*>(&e))
+                    std::printf("%s\n", e.what());
+                else
+                    std::printf("Failed to fetch %s: %s\n", request.url.serialise().c_str(), e.what());
                 std::fflush(stdout);
                 js::Value error(js::make_error(js::ErrorType::TypeError, u"Failed to fetch"));
                 p->call_reporting(reject, js::Value(), js::Args(&error, 1));
@@ -373,6 +446,7 @@ void Location_replace(Location&, std::u16string url) { navigate_to(resolve_or_th
 void Location_reload(Location& self) {
     net::Request request;
     request.url = self.page->document->url();
+    request.origin = net::serialise_origin(request.url);
     self.page->hooks.navigate(request, true);
 }
 
@@ -450,13 +524,59 @@ void console_assert(bool condition, std::vector<js::Value> a) {
 
 // ---- Headers and Response ----
 
-void Headers::append(const std::u16string& name, const std::u16string& value) { list.push_back({lowered(name), value}); }
+bool Headers::validate(const std::string& name, const std::string& value, const char* method) const {
+    std::string where = std::string("Failed to execute '") + method + "' on 'Headers': ";
+    if (!net::is_header_name(name)) js::throw_type_error(where + "Invalid name");
+    if (!net::is_header_value(value)) js::throw_type_error(where + "Invalid value");
+    if (guard == Guard::Immutable) js::throw_type_error(where + "Headers are immutable");
+    if (guard == Guard::Request && net::is_forbidden_request_header(name, value)) return false;
+    if (guard == Guard::Response && net::is_forbidden_response_header_name(name)) return false;
+    return true;
+}
+
+// Fetch's "append" (5.2), its value normalised first.
+void Headers::append(const std::u16string& name, const std::u16string& value, const char* method) {
+    std::string n = js::to_utf8(name), v = net::normalise_header_value(js::to_utf8(value));
+    if (!validate(n, v, method)) return;
+    std::u16string key = lowered(name);
+    if (guard == Guard::RequestNoCors) {
+        std::string combined = v;
+        for (const auto& [k, existing] : list)
+            if (k == key) combined = js::to_utf8(existing) + ", " + v;
+        if (!net::is_no_cors_safelisted_request_header(n, combined)) return;
+    }
+    list.push_back({key, js::to_u16(v)});
+}
+
+// A reply as the page may see it: Fetch's basic, CORS or opaque
+// filtered response, its headers immutable.
+Response* make_response(const net::Response& r) {
+    auto* response = new Response;
+    response->headers = new Headers;
+    response->headers->guard = Headers::Guard::Immutable;
+    if (r.type == net::ResponseType::Opaque) {
+        response->type = u"opaque";
+        return response;
+    }
+    response->type = r.type == net::ResponseType::Cors ? u"cors" : u"basic";
+    response->status = r.status;
+    response->status_text = js::to_u16(r.reason);
+    response->url = js::to_u16(r.url.serialise(true));
+    response->redirected = r.redirected;
+    response->body = r.body;
+    for (const auto& h : r.headers) {
+        bool visible = r.type == net::ResponseType::Cors ? net::is_cors_safelisted_response_header_name(h.name, r.exposed_headers)
+                                                         : !net::is_forbidden_response_header_name(h.name);
+        if (visible) response->headers->list.push_back({lowered(js::to_u16(h.name)), js::to_u16(h.value)});
+    }
+    return response;
+}
 
 Headers* Headers_construct(js::Value init) {
     auto* h = new Headers;
     if (init.is_nullish()) return h;
     if (auto* other = dynamic_cast<Headers*>(unwrap(init, &kInfo_Headers))) {
-        h->list = other->list;
+        for (const auto& [k, v] : other->list) h->append(k, v, "construct");
     } else if (init.is_object() && !js::get_method(init, js::symbols().iterator).is_undefined()) {
         for (js::Value pair : js::iterate_to_list(init)) {
             js::ValueList kv = js::iterate_to_list(pair);
@@ -472,6 +592,12 @@ Headers* Headers_construct(js::Value init) {
 }
 void Headers_append(Headers& self, std::u16string name, std::u16string value) { self.append(name, value); }
 void Headers_delete(Headers& self, std::u16string name) {
+    // Fetch's "delete": validated with an empty value.
+    if (!self.validate(js::to_utf8(name), "", "delete")) return;
+    // Range, the privileged no-CORS header, may be deleted too.
+    if (self.guard == Headers::Guard::RequestNoCors && !net::is_no_cors_safelisted_request_header_name(js::to_utf8(name)) &&
+        lowered(name) != u"range")
+        return;
     std::u16string n = lowered(name);
     std::erase_if(self.list, [&](const auto& p) { return p.first == n; });
 }
@@ -483,9 +609,22 @@ std::optional<std::u16string> Headers_get(Headers& self, std::u16string name) {
     return out;
 }
 bool Headers_has(Headers& self, std::u16string name) { return Headers_get(self, name).has_value(); }
+// Fetch's "set": the first header with the name takes the value, and
+// the rest go.
 void Headers_set(Headers& self, std::u16string name, std::u16string value) {
-    Headers_delete(self, name);
-    self.append(name, value);
+    std::string n = js::to_utf8(name), v = net::normalise_header_value(js::to_utf8(value));
+    if (!self.validate(n, v, "set")) return;
+    if (self.guard == Headers::Guard::RequestNoCors && !net::is_no_cors_safelisted_request_header(n, v)) return;
+    std::u16string key = lowered(name);
+    auto first = std::find_if(self.list.begin(), self.list.end(), [&](const auto& p) { return p.first == key; });
+    if (first == self.list.end()) {
+        self.list.push_back({key, js::to_u16(v)});
+        return;
+    }
+    first->second = js::to_u16(v);
+    size_t at = static_cast<size_t>(first - self.list.begin());
+    for (size_t i = self.list.size(); i-- > at + 1;)
+        if (self.list[i].first == key) self.list.erase(self.list.begin() + static_cast<long>(i));
 }
 std::optional<std::pair<js::Value, js::Value>> Headers_pair_at(Headers& self, size_t index) {
     // Sorted and combined, as Fetch's "sort and combine" says.
@@ -497,7 +636,7 @@ std::optional<std::pair<js::Value, js::Value>> Headers_pair_at(Headers& self, si
     return std::make_pair(js::Value(js::make_string(names[index])), js::Value(js::make_string(*Headers_get(self, names[index]))));
 }
 
-std::u16string Response_get_type(Response&) { return u"basic"; }
+std::u16string Response_get_type(Response& self) { return self.type; }
 std::u16string Response_get_url(Response& self) { return self.url; }
 bool Response_get_redirected(Response& self) { return self.redirected; }
 int32_t Response_get_status(Response& self) { return self.status; }
@@ -535,6 +674,7 @@ js::Value Response_text(Response& self) { return consume_body(self, false); }
 js::Value Response_json(Response& self) { return consume_body(self, true); }
 Response* Response_clone(Response& self) {
     auto* r = new Response;
+    r->type = self.type;
     r->status = self.status;
     r->status_text = self.status_text;
     r->url = self.url;
@@ -542,6 +682,7 @@ Response* Response_clone(Response& self) {
     r->body = self.body;
     r->headers = new Headers;
     r->headers->list = self.headers->list;
+    r->headers->guard = self.headers->guard;
     return r;
 }
 

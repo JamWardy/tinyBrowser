@@ -42,6 +42,8 @@ public:
     virtual void submit_form(forms::FormElement& form, dom::Element* submitter, bool from_submit_method) = 0;
     virtual void reset_form(forms::FormElement& form) = 0;
     virtual void report_validity(forms::Control& control) = 0;
+    // The window's sessionStorage area for an origin.
+    virtual storage::Area& session_storage(const std::string& origin) = 0;
 };
 
 class Page : public js::Host, public html::ParseHooks {
@@ -57,6 +59,7 @@ public:
     History history{this};
     Navigator navigator;
     Crypto crypto;
+    Storage local_storage, session_storage;
     // The current history entry's state, and each same-document entry's
     // by the browser's id for it.
     js::Value state = js::Value::null();
@@ -105,7 +108,8 @@ private:
     void prepare_script(dom::Element& script, bool parser_inserted);
     void run_classic(const std::u16string& source, const std::u16string& url);
     void run_module_source(const std::u16string& source, const std::u16string& url);
-    std::optional<std::u16string> fetch_script(dom::Element& script, net::Url& url);
+    net::Request script_request(const net::Url& url, bool module, const std::optional<std::u32string>& crossorigin);
+    std::optional<std::u16string> fetch_script(dom::Element& script, net::Url& url, bool module);
     void run_pending(PendingScript& s);
     void drain_tasks();
     void schedule_drain();
@@ -129,6 +133,8 @@ private:
     int timer_nesting_ = 0;
     std::vector<js::Object*> rejected_unhandled_;
     std::map<std::u16string, js::ModuleRecord*> modules_;
+    // Each module's credentials mode, by URL, for fetching its imports.
+    std::map<std::u16string, net::Credentials> module_credentials_;
     std::vector<PendingScript> deferred_;
     std::set<dom::Element*> started_scripts_;
     bool performing_checkpoint_ = false;

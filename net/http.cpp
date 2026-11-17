@@ -253,7 +253,7 @@ void read_body(Connection& conn, Response& response) {
     response.body = conn.read_to_close();
 }
 
-Response fetch_once(const Request& request) {
+Response send(const Request& request) {
     const Url& url = request.url;
     Connection conn(url);
 
@@ -264,7 +264,6 @@ Response fetch_once(const Request& request) {
 
     std::string head = request.method + " " + target + " HTTP/1.1\r\n" +
                        "Host: " + host + "\r\n" +
-                       "Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8\r\n" +
                        "User-Agent: tinybrowser/0.1\r\n" +
                        "Connection: close\r\n";
     for (const Header& h : request.headers) head += h.name + ": " + h.value + "\r\n";
@@ -284,10 +283,6 @@ Response fetch_once(const Request& request) {
     return response;
 }
 
-bool is_redirect(int status) {
-    return status == 301 || status == 302 || status == 303 || status == 307 || status == 308;
-}
-
 }  // namespace
 
 std::optional<std::string> Response::header(std::string_view name) const {
@@ -297,49 +292,19 @@ std::optional<std::string> Response::header(std::string_view name) const {
 }
 
 std::string serialise_origin(const Url& url) {
-    std::string out = url.scheme + "://" + (url.host ? serialise_host(*url.host) : "");
+    // Only these schemes' URLs have tuple origins.
+    if (!url.host || (url.scheme != "http" && url.scheme != "https" && url.scheme != "ws" && url.scheme != "wss" &&
+                      url.scheme != "ftp"))
+        return "null";
+    std::string out = url.scheme + "://" + serialise_host(*url.host);
     if (url.port) out += ":" + std::to_string(*url.port);
     return out;
 }
 
-Response fetch(const Url& url) {
-    Request request;
-    request.url = url;
-    return fetch(std::move(request));
-}
-
-Response fetch(Request request) {
-    Url& url = request.url;
-    for (int redirects = 0;; redirects++) {
-        if (url.scheme == "https") throw NetworkError("https: needs TLS, which tinybrowser doesn't have");
-        if (url.scheme != "http") throw NetworkError("tinybrowser only fetches http: URLs");
-
-        Response response = fetch_once(request);
-        auto location = response.header("Location");
-        if (!is_redirect(response.status) || !location) return response;
-
-        // Fetch's HTTP-redirect fetch, step 12: these become a GET with
-        // no body and none of the headers that describe one.
-        if (((response.status == 301 || response.status == 302) && request.method == "POST") ||
-            (response.status == 303 && request.method != "GET" && request.method != "HEAD")) {
-            request.method = "GET";
-            request.body.reset();
-            std::erase_if(request.headers, [](const Header& h) {
-                for (const char* name : {"Content-Encoding", "Content-Language", "Content-Location", "Content-Type"})
-                    if (ascii_iequals(h.name, name)) return true;
-                return false;
-            });
-        }
-
-        // Header bytes are taken one to a code point (isomorphic decoding).
-        auto next = parse_url(util::widen(*location), &response.url);
-        if (!next) throw NetworkError("a redirect to a bad URL: " + *location);
-        if (!next->fragment) next->fragment = url.fragment;
-        if (next->scheme != "http" && next->scheme != "https")
-            throw NetworkError("a redirect to a URL that isn't HTTP: " + *location);
-        if (redirects == 20) throw NetworkError("too many redirects");
-        url = *next;
-    }
+Response http_network_fetch(const Request& request) {
+    if (request.url.scheme == "https") throw NetworkError("https: needs TLS, which tinybrowser doesn't have");
+    if (request.url.scheme != "http") throw NetworkError("tinybrowser only fetches http: URLs");
+    return send(request);
 }
 
 }  // namespace net

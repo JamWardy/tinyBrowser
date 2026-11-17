@@ -10,6 +10,7 @@
 
 #include "bindings/support.h"
 #include "forms/submit.h"
+#include "storage/storage.h"
 #include "net/http.h"
 #include "net/url.h"
 
@@ -124,6 +125,13 @@ public:
 };
 
 class Navigator : public dom::ScriptWrappable {};
+
+// A Storage object: the page's view of a storage area, found the first
+// time a script asks for it.
+class Storage : public dom::ScriptWrappable {
+public:
+    storage::Area* area = nullptr;
+};
 class Crypto : public dom::ScriptWrappable {};
 
 class Window : public dom::EventTarget {
@@ -154,11 +162,19 @@ public:
 class Headers : public Owned {
 public:
     std::vector<std::pair<std::u16string, std::u16string>> list;  // names lowercased
-    void append(const std::u16string& name, const std::u16string& value);
+    // Fetch's guard: which headers a script may change.
+    enum class Guard { None, Request, RequestNoCors, Response, Immutable } guard = Guard::None;
+    // Fetch's "append", with the guard's checks; method names the
+    // operation, for its TypeError.
+    void append(const std::u16string& name, const std::u16string& value, const char* method = "append");
+    // Fetch's "validate" (5.2): throws if the header isn't one or this
+    // is immutable; false if the guard leaves it out.
+    bool validate(const std::string& name, const std::string& value, const char* method) const;
 };
 
 class Response : public Owned {
 public:
+    std::u16string type = u"basic";
     int status = 0;
     std::u16string status_text, url;
     bool redirected = false, body_used = false;

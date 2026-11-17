@@ -6,6 +6,7 @@
 #include "build/bindings/impl.h"
 #include "util/utf8.h"
 #include "js/parser.h"
+#include "net/fetch.h"
 #include "platform/platform.h"
 
 namespace bindings {
@@ -112,19 +113,42 @@ void Page::finish_parsing() {
     });
 }
 
-std::optional<std::u16string> Page::fetch_script(dom::Element& script, net::Url& url) {
+// A script's request (HTML 4.12.1.1): CORS for a module or with a
+// crossorigin attribute, whose use-credentials means include; no-cors,
+// with credentials, otherwise.
+net::Request Page::script_request(const net::Url& url, bool module, const std::optional<std::u32string>& crossorigin) {
+    net::Request request;
+    request.url = url;
+    request.origin = net::serialise_origin(document->url());
+    request.destination = net::Destination::Script;
+    request.mode = module || crossorigin ? net::Mode::Cors : net::Mode::NoCors;
+    request.credentials = !module && !crossorigin ? net::Credentials::Include
+                          : crossorigin && lowered(from_dom(*crossorigin)) == u"use-credentials"
+                              ? net::Credentials::Include
+                              : net::Credentials::SameOrigin;
+    return request;
+}
+
+std::optional<std::u16string> Page::fetch_script(dom::Element& script, net::Url& url, bool module) {
     auto src = script.attribute(U"src");
     auto parsed = net::parse_url(*src, &document->url());
     if (!parsed) return std::nullopt;
     url = *parsed;
+    net::Request request = script_request(url, module, script.attribute(U"crossorigin"));
+    if (module) module_credentials_[js::to_u16(url.serialise())] = request.credentials;
     try {
-        net::Response r = net::fetch(url);
+        net::Response r = net::fetch(request);
         if (r.status < 200 || r.status > 299) {
             std::fprintf(stderr, "GET %s %d\n", url.serialise().c_str(), r.status);
             fire(u"error", script);
             return std::nullopt;
         }
         return utf8_decode(r.body);
+    } catch (const net::CorsError& e) {
+        std::printf("%s\n", e.what());
+        std::fflush(stdout);
+        fire(u"error", script);
+        return std::nullopt;
     } catch (const net::NetworkError& e) {
         std::fprintf(stderr, "Failed to load %s: %s\n", url.serialise().c_str(), e.what());
         fire(u"error", script);
@@ -161,13 +185,17 @@ void Page::prepare_script(dom::Element& script, bool parser_inserted) {
     PendingScript pending{&script, module, u"", u""};
     if (has_src) {
         net::Url url;
-        auto source = fetch_script(script, url);
+        auto source = fetch_script(script, url, module);
         if (!source) return;
         pending.source = *source;
         pending.url = js::to_u16(url.serialise());
     } else {
         pending.source = text_content(script);
         pending.url = js::to_u16(document->url().serialise());
+        // An inline module's imports are fetched with its credentials.
+        if (module)
+            module_credentials_[pending.url] =
+                script_request(document->url(), true, script.attribute(U"crossorigin")).credentials;
     }
     // A parser-inserted classic script runs now, with the parser waiting;
     // deferred and module ones once parsing ends; the rest as tasks.
@@ -248,10 +276,20 @@ js::ModuleRecord* Page::load_module(const std::u16string& referrer_url, const st
                              "\". Relative references must start with either \"/\", \"./\", or \"../\".");
     std::u16string key = js::to_u16(url->serialise());
     if (auto it = modules_.find(key); it != modules_.end()) return it->second;
+    // An import is fetched as its importer was (HTML's descendant
+    // script fetch options).
+    net::Request request = script_request(*url, true, std::nullopt);
+    if (auto it = module_credentials_.find(referrer_url); it != module_credentials_.end())
+        request.credentials = it->second;
+    module_credentials_[key] = request.credentials;
     net::Response r;
     try {
-        r = net::fetch(*url);
-    } catch (const net::NetworkError&) {
+        r = net::fetch(request);
+    } catch (const net::NetworkError& e) {
+        if (dynamic_cast<const net::CorsError*>(&e)) {
+            std::printf("%s\n", e.what());
+            std::fflush(stdout);
+        }
         js::throw_type_error("Failed to fetch dynamically imported module: " + url->serialise());
     }
     if (r.status < 200 || r.status > 299) js::throw_type_error("Failed to fetch dynamically imported module: " + url->serialise());

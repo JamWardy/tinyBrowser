@@ -100,6 +100,8 @@ interface Window : EventTarget {
   readonly attribute Window top;
   readonly attribute Window? parent;
   readonly attribute Crypto crypto;
+  readonly attribute Storage localStorage;
+  readonly attribute Storage sessionStorage;
   readonly attribute double innerWidth;
   readonly attribute double innerHeight;
   readonly attribute double scrollX;
@@ -127,6 +129,17 @@ interface Window : EventTarget {
   attribute EventHandler onhashchange;
   attribute EventHandler onerror;
   attribute EventHandler onunhandledrejection;
+};
+
+// Web Storage.
+[Impl=bindings::Storage]
+interface Storage {
+  readonly attribute unsigned long length;
+  DOMString? key(unsigned long index);
+  getter DOMString? getItem(DOMString key);
+  setter undefined setItem(DOMString key, DOMString value);
+  deleter undefined removeItem(DOMString key);
+  undefined clear();
 };
 
 [Impl=bindings::Location]

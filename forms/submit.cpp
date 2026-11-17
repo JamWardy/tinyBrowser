@@ -164,13 +164,14 @@ std::optional<net::Request> submission_request(const FormElement& form, const do
 
     net::Request request;
     request.url = *url;
+    // Fetch adds the Origin header a POST carries.
+    request.origin = net::serialise_origin(document_url);
     if (method == Method::Get) {
         // Mutate action URL: the entries replace the query.
         request.url.query = urlencode(entries);
         return request;
     }
     request.method = "POST";
-    request.headers.push_back({"Origin", net::serialise_origin(document_url)});
     std::string body, type;
     switch (enctype) {
     case Enctype::UrlEncoded:

@@ -9,11 +9,12 @@ LDLIBS = -framework Cocoa -framework CoreText
 
 SRCS = main.cpp \
        util/utf8.cpp \
-       net/url.cpp net/http.cpp \
+       net/url.cpp net/http.cpp net/fetch.cpp \
        html/input.cpp html/tokeniser.cpp html/tree_builder.cpp \
        dom/node.cpp \
        forms/elements.cpp forms/validation.cpp forms/submit.cpp \
        editing/editor.cpp \
+       storage/storage.cpp \
        js/lexer.cpp js/parser.cpp js/value.cpp js/object.cpp js/runtime.cpp js/coroutine.cpp \
        js/interpreter.cpp js/modules.cpp js/regexp.cpp \
        js/builtins/core.cpp js/builtins/number.cpp js/builtins/string.cpp js/builtins/array.cpp \

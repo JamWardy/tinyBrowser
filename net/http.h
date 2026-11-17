@@ -20,34 +20,55 @@ struct Header {
     std::string value;
 };
 
+// Fetch's response tainting: how much of a reply the page may see.
+enum class ResponseType { Basic, Cors, Opaque };
+
 struct Response {
     // Where it came from, after any redirects.
     Url url;
+    bool redirected = false;
     int status = 0;
     std::string reason;
     std::vector<Header> headers;
     std::string body;
+    ResponseType type = ResponseType::Basic;
+    // A CORS reply's headers the page may see beyond the safelisted
+    // ones, lowercased: Fetch's CORS-exposed header-name list.
+    std::vector<std::string> exposed_headers;
 
     // The first header with this name, in any case.
     std::optional<std::string> header(std::string_view name) const;
 };
 
+// Fetch's request modes, credentials modes and destinations.
+enum class Mode { Navigate, SameOrigin, NoCors, Cors };
+enum class Credentials { Omit, SameOrigin, Include };
+enum class Destination { Document, Style, Script, Fetch };
+
 struct Request {
     std::string method = "GET";
     Url url;
-    // Besides Host, Accept, User-Agent and Connection, which are always
-    // sent, and Content-Length, sent with a body.
+    // Besides Host, User-Agent and Connection, which are always sent,
+    // and Content-Length, sent with a body.
     std::vector<Header> headers;
     std::optional<std::string> body;
+    // The serialised origin of the page asking for it; none for what
+    // the user asks for, such as the URL tinybrowser starts on.
+    std::optional<std::string> origin;
+    Destination destination = Destination::Document;
+    Mode mode = Mode::Navigate;
+    Credentials credentials = Credentials::SameOrigin;
+    // Fetch's unsafe-request flag, set by fetch(): such a CORS request
+    // with an unsafe method or header is preflighted.
+    bool unsafe_request = false;
 };
 
-// Sends the request, following redirects as DESIGN.md says. Throws
-// NetworkError.
-Response fetch(Request request);
-Response fetch(const Url& url);
+// Sends one request and reads its reply, following no redirects:
+// Fetch's HTTP-network fetch. Throws NetworkError.
+Response http_network_fetch(const Request& request);
 
 // An origin's serialisation, as the Origin header carries it:
-// "http://localhost:8080".
+// "http://localhost:8080", or "null" for an opaque origin.
 std::string serialise_origin(const Url& url);
 
 }  // namespace net

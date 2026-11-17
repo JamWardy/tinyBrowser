@@ -29,6 +29,7 @@ class Location;
 class History;
 class Navigator;
 class Crypto;
+class Storage;
 class URL;
 class URLSearchParams;
 class Headers;

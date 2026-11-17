@@ -17,10 +17,12 @@
 #include "html/input.h"
 #include "html/tree_builder.h"
 #include "layout/layout.h"
+#include "net/fetch.h"
 #include "net/http.h"
 #include "net/url.h"
 #include "paint/paint.h"
 #include "platform/platform.h"
+#include "storage/storage.h"
 #include "util/utf8.h"
 
 namespace {
@@ -388,6 +390,10 @@ public:
         changed();
     }
 
+    storage::Area& session_storage(const std::string& origin) override {
+        return session_storage_.try_emplace(origin).first->second;
+    }
+
     // Reporting the problem: focus, and the bubble under the control.
     void report_validity(forms::Control& control) override {
         move_focus(&control, true);
@@ -578,6 +584,7 @@ private:
                     if (auto url = net::parse_url(*href, &doc()->url())) {
                         net::Request request;
                         request.url = *url;
+                        request.origin = net::serialise_origin(doc()->url());
                         navigate(request, false);
                     }
             };
@@ -686,8 +693,15 @@ private:
                 if (!url) continue;
                 auto [cached, added] = linked_sheets_.try_emplace(url->serialise());
                 if (added) {
+                    // As HTML fetches a style sheet: no-cors, with credentials.
+                    net::Request request;
+                    request.url = *url;
+                    request.origin = net::serialise_origin(document.url());
+                    request.destination = net::Destination::Style;
+                    request.mode = net::Mode::NoCors;
+                    request.credentials = net::Credentials::Include;
                     try {
-                        net::Response response = net::fetch(*url);
+                        net::Response response = net::fetch(request);
                         if (response.status >= 200 && response.status <= 299) {
                             std::string_view body = response.body;
                             if (body.starts_with("\xEF\xBB\xBF")) body.remove_prefix(3);
@@ -1214,6 +1228,8 @@ private:
     // last fired change.
     std::optional<std::pair<dom::Element*, std::u32string>> change_base_;
     std::set<dom::Element*> clicking_;  // click() in progress
+    // The window's sessionStorage areas, by origin, kept while it's open.
+    std::map<std::string, storage::Area> session_storage_;
     std::optional<Popup> popup_;
     std::optional<Bubble> bubble_;
 };

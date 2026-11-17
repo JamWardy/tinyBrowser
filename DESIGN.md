@@ -153,7 +153,7 @@ Each one is designed here in full before it's built.
    `location`, `history`, `URLSearchParams` and `atob`. Designed in
    full below.
 8. **Origins:** same-origin rules, CORS with preflights, and
-   `localStorage`.
+   `localStorage`. Designed in full below.
 9. **Bytecode:** the engine compiles each function to bytecode and
    runs that, as V8's Ignition does: a register machine with an
    accumulator.
@@ -1457,3 +1457,145 @@ is not a function`, then the script's URL and line. The page goes on.
   entry whose document is loaded again gives `history.state` null.
 - No `mousemove`, `mouseover`, `keypress`, `pagehide` or `unload`;
   `screenX` and `screenY` are the same as `clientX` and `clientY`.
+
+## Stage 8: origins
+
+### What it adds
+
+Fetch's rules for what a page may read from other origins, which stage
+7's `fetch` ignored, and Web Storage's `localStorage` and
+`sessionStorage`.
+
+### Requests
+
+Every request goes through `net/fetch.cpp`, WHATWG Fetch's "main
+fetch", in front of stage 1's HTTP client, which now sends one request
+and no longer follows redirects itself. A request carries, as Fetch's
+does:
+
+- **Its origin:** the page's that asks for it, or none for what the
+  user asks for, such as the URL tinybrowser starts on.
+- **Its mode:** `navigate` for a document; `no-cors` for a style sheet
+  or a classic script; `cors` for `fetch()`, a module script, and a
+  classic script with a `crossorigin` attribute; and `fetch()`'s
+  `mode` option can ask for `same-origin` or `no-cors`.
+- **Its credentials mode:** `omit`, `same-origin` or `include`, from
+  `fetch()`'s `credentials` option or a script's `crossorigin`
+  (`use-credentials` is `include`, any other value `same-origin`); a
+  module's imports are fetched with its credentials mode.
+  tinybrowser has no cookies yet, so nothing more is sent; the mode
+  only changes what the CORS check accepts.
+
+Main fetch then decides, at each URL the request goes to:
+
+- The same origin as the request's, and nothing cross-origin before
+  it, or a navigation: fetched as it is ("basic").
+- `same-origin` mode: blocked.
+- `no-cors` mode: fetched, but the page gets an opaque reply: status
+  0, no headers and an empty body. A style sheet or classic script
+  still uses what's inside it, as Chrome does.
+- `cors` mode: fetched with a preflight first if it needs one, and the
+  reply checked (below). Once a request has gone cross-origin, it
+  stays a CORS request after any redirect back.
+
+The `Origin` header is sent, as Fetch's "append a request `Origin`
+header" says, with every CORS request and every request whose method
+isn't `GET` or `HEAD`; it's `null` once a redirect has gone to another
+origin and away again.
+
+### The CORS check
+
+A reply to a CORS request must have `Access-Control-Allow-Origin` set
+to the request's origin, or to `*` unless the credentials mode is
+`include`; with `include`, it must also have
+`Access-Control-Allow-Credentials: true`.
+
+A page then sees only the CORS-safelisted response headers
+(`Cache-Control`, `Content-Language`, `Content-Length`, `Content-Type`,
+`Expires`, `Last-Modified`, `Pragma`) and those named in
+`Access-Control-Expose-Headers` (`*` naming all of them, unless the
+credentials mode is `include`). No reply shows `Set-Cookie`.
+
+### Preflights
+
+A CORS request from `fetch()` needs a preflight when its method isn't
+`GET`, `HEAD` or `POST`, or it has a header that isn't
+CORS-safelisted: anything but `Accept`, `Accept-Language`,
+`Content-Language`, `Content-Type` (only
+`application/x-www-form-urlencoded`, `multipart/form-data` or
+`text/plain`) and `Range`, each with a value of at most 128 bytes and
+Fetch's allowed characters, and at most 1,024 bytes of them together.
+
+The preflight is an `OPTIONS` request with `Accept: */*`,
+`Access-Control-Request-Method`, and `Access-Control-Request-Headers`
+listing the unsafe header names, lowercased and sorted. Its reply must
+pass the CORS check, have an ok status (a redirect fails), and allow
+the method in `Access-Control-Allow-Methods` and each unsafe header in
+`Access-Control-Allow-Headers` (`*` allowing any, except
+`Authorization` and except with credentials `include`).
+
+What a preflight allows is cached, as Fetch's CORS-preflight cache:
+per origin, URL and credentials, for `Access-Control-Max-Age` seconds,
+5 if it's missing, and at most 2 hours, as Chrome caps it. A request
+whose method and headers the cache allows skips the preflight; a
+failed request clears that URL's entries.
+
+### Redirects
+
+Followed, up to 20, as before, with Fetch's rules: a redirect to a URL
+with a username or password fails a CORS request; `Authorization` is
+dropped once a redirect goes to another origin; the CORS check runs on
+every redirect's reply too; and a preflight runs again for the new
+URL if it needs one.
+
+### What scripts can set
+
+`fetch()`'s headers follow Fetch's `Headers` guards: a script can't set
+the forbidden request headers (such as `Host`, `Origin`, `Cookie`,
+`Content-Length`, and any `Proxy-` or `Sec-` header), which are left
+out without an error; in `no-cors` mode only the no-CORS-safelisted
+headers are kept, and the method must be `GET`, `HEAD` or `POST`. A
+reply's `Headers` can't be changed. `CONNECT`, `TRACE` and `TRACK`
+aren't allowed.
+
+### When a request is blocked
+
+As Chrome: the message is written to the terminal, such as `Access to
+fetch at 'http://localhost:8000/x' from origin 'http://localhost:8080'
+has been blocked by CORS policy: No 'Access-Control-Allow-Origin'
+header is present on the requested resource.`, with Chrome's wording
+for each failure, and `fetch()` rejects with `TypeError: Failed to
+fetch`. A blocked script isn't run, and an `error` event is fired at
+its element.
+
+### Storage
+
+`localStorage` and `sessionStorage`, as Web Storage's `Storage`
+interface: `length`, `key()`, `getItem()`, `setItem()`,
+`removeItem()`, `clear()`, and each item as a property
+(`localStorage.token`). Keys are kept in sorted order.
+
+- **`localStorage`:** one area per origin, shared by all its pages,
+  kept on disk in `~/Library/Application Support/tinybrowser/Local
+  Storage/`, one file per origin (`http_localhost_8080.localstorage`),
+  written each time it changes. The file holds each key and value as
+  a length and UTF-16 code units, so any string survives.
+- **`sessionStorage`:** one area per origin for the window, kept while
+  it's open, across its pages.
+- **Quota:** as Chrome's: 10 MiB per area, counting each code unit of
+  each key and value as 2 bytes. A `setItem` that would go over, and
+  makes the item bigger, throws `QuotaExceededError` ("Setting the
+  value of 'x' exceeded the quota.").
+- A page with an opaque origin gets `SecurityError` ("Access is denied
+  for this document.").
+
+### Where tinybrowser does less
+
+- No cookies, so `credentials` changes only the checks.
+- The `storage` event, which fires in other windows of the same
+  origin, never fires: there's one window.
+- No `redirect` option for `fetch()`: redirects are always followed.
+- Errors in a cross-origin classic script aren't muted to "Script
+  error.": tinybrowser fires no `error` event at the window for a
+  script's errors, so there's nothing for the page to see.
+

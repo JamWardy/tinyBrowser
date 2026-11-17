@@ -184,15 +184,24 @@ As in `DESIGN.md`:
 - [x] Events, and the ones the browser fires
 - [x] `location`, `history`, `URL`, `URLSearchParams`, `fetch`,
       timers, `console`, `atob` and `btoa`, and `crypto.randomUUID()`
-- [ ] Try it by hand: the shop's search, with the gateway running; a
+- [x] Try it by hand: the shop's search, with the gateway running; a
       page of scripts exercising the language and the DOM
 
 ## Stage 8: origins
 
-- [ ] Design it in `DESIGN.md`, after reading the specs for it
-- [ ] Same-origin rules and CORS, with preflights
-- [ ] `localStorage`
-- [ ] Try it by hand
+As in `DESIGN.md`:
+
+- [x] Design it in `DESIGN.md`, after reading the specs for it
+- [x] Main fetch, in `net/fetch.cpp`: modes, credentials, the `Origin`
+      header and redirects; stage 1's client sending one request
+- [x] The CORS check, preflights and the preflight cache, with Chrome's
+      messages
+- [x] Each request's mode: navigations, style sheets, classic and
+      module scripts, and `fetch()`'s `mode` and `credentials`
+- [x] `fetch()`'s header guards and filtered replies
+- [x] `localStorage` and `sessionStorage`
+- [ ] Try it by hand: the shop with its gateway, and a page fetching
+      across origins with and without CORS
 
 ## Stage 9: bytecode
 
