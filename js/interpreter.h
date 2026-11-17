@@ -1,8 +1,9 @@
 #pragma once
 
-// Running the parsed program: environment records (section 9.1),
-// ECMAScript function objects (10.2), generators and async functions
-// (27.3 to 27.7), classes (15.7), scripts and modules (16).
+// Running bytecode: the environments globals and modules are found in
+// by name (section 9.1), contexts, ECMAScript function objects (10.2),
+// generators and async functions (27.3 to 27.7), classes (15.7),
+// scripts and modules (16).
 
 #include <map>
 #include <memory>
@@ -12,7 +13,7 @@
 #include <unordered_map>
 
 #include "js/ast.h"
-#include "js/coroutine.h"
+#include "js/compiler.h"
 #include "js/object.h"
 #include "js/runtime.h"
 
@@ -20,7 +21,7 @@ namespace js {
 
 class ModuleRecord;
 
-// ---- Environment records (9.1) ----
+// ---- Environment records (9.1), for what's found by name ----
 
 struct Binding {
     Value value = Value::empty();  // empty while uninitialised (the TDZ)
@@ -36,7 +37,6 @@ public:
     Environment* outer;
     // The binding for a name here, if there is one.
     virtual Binding* find(const std::u16string& name) = 0;
-    virtual bool has_this_binding() const { return false; }
     void trace(Tracer& t) override { t.mark(outer); }
 };
 
@@ -49,41 +49,28 @@ public:
     void trace(Tracer& t) override;
 };
 
-class ScriptFunction;
-
-class FunctionEnvironment : public DeclarativeEnvironment {
-public:
-    FunctionEnvironment(Environment* outer, ScriptFunction* function, Object* new_target)
-        : DeclarativeEnvironment(outer), function(function), new_target(new_target) {}
-    enum class ThisStatus { Lexical, Initialised, Uninitialised };
-    ThisStatus this_status = ThisStatus::Uninitialised;
-    Value this_value;
-    ScriptFunction* function;
-    Object* new_target;
-    bool has_this_binding() const override { return this_status != ThisStatus::Lexical; }
-    void trace(Tracer& t) override;
-};
-
+// The global environment: the global object's properties, and the
+// top-level let, const and class declarations of every script.
 class GlobalEnvironment : public Environment {
 public:
     GlobalEnvironment(Object* global, Object* this_value)
         : Environment(nullptr), global(global), global_this(this_value), declarative(heap().make<DeclarativeEnvironment>(nullptr)) {}
     Object* global;
     Object* global_this;
-    DeclarativeEnvironment* declarative;  // let, const and class at the top level
+    DeclarativeEnvironment* declarative;
     std::set<std::u16string> var_names;
     Binding* find(const std::u16string& name) override { return declarative->find(name); }
-    bool has_this_binding() const override { return true; }
     void trace(Tracer& t) override;
 };
 
-// A private environment (9.2): the private names a class body declares.
-class PrivateEnvironment : public Cell {
+// A context (V8's): the variables one scope's inner functions capture,
+// and the context outside it. It's an object only so registers can hold
+// it; scripts never see one.
+class Context : public Object {
 public:
-    explicit PrivateEnvironment(PrivateEnvironment* outer) : outer(outer) {}
-    PrivateEnvironment* outer;
-    std::map<std::u16string, PrivateName*> names;
-    PrivateName* resolve(const std::u16string& name);
+    Context(Context* previous, size_t slots, Value initial) : Object(nullptr), previous(previous), slots(slots, initial) {}
+    Context* previous;
+    std::vector<Value> slots;
     void trace(Tracer& t) override;
 };
 
@@ -97,22 +84,26 @@ struct ClassField {
 
 class ScriptFunction : public FunctionObject {
 public:
-    ScriptFunction(Realm* realm, Object* prototype, const FunctionNode* node, Environment* env,
-                   PrivateEnvironment* private_env, std::shared_ptr<const Program> program, ModuleRecord* module)
-        : FunctionObject(prototype, realm), node(node), env(env), private_env(private_env),
-          program(std::move(program)), module(module) {}
+    ScriptFunction(Realm* realm, Object* prototype, SharedFunctionInfo* shared, std::shared_ptr<ProgramInfo> program,
+                   Context* context, ModuleRecord* module)
+        : FunctionObject(prototype, realm), shared(shared), node(shared->node), program(std::move(program)),
+          context(context), module(module) {}
 
+    SharedFunctionInfo* shared;
     const FunctionNode* node;
-    Environment* env;
-    PrivateEnvironment* private_env;
+    std::shared_ptr<ProgramInfo> program;  // keeps the tree and the bytecode alive
+    Context* context;
     Object* home_object = nullptr;
-    std::shared_ptr<const Program> program;  // keeps the tree alive
     ModuleRecord* module;
     bool constructor = false;
     // A class constructor's fields and private methods, set on each
     // instance (InitializeInstanceElements).
     std::vector<ClassField> fields;
     std::vector<PrivateElement> private_methods;
+    // Its static elements while the class is being defined, run when
+    // it's finished, in order: (is a static block, field or block).
+    std::vector<std::pair<bool, ClassField>> static_items;
+    std::vector<PrivateElement> static_private_methods;
     // A class with no constructor written gets this one.
     bool default_constructor = false;
     const ClassNode* class_node = nullptr;
@@ -131,17 +122,32 @@ public:
 // What a suspended body is resumed with (27.5.3.3).
 enum class Resumption { Next, Throw, Return };
 
-// The state a generator, an async function or an async generator runs
-// with, on a coroutine.
-class Activation;
+class GeneratorObject;
+
+// A frame kept in the heap between runs: a generator's, an async
+// function's, or a module's with top-level await.
+class SuspendedFrame : public Cell {
+public:
+    enum class Kind { Generator, AsyncFunction, AsyncGenerator, Module } kind;
+    ScriptFunction* function = nullptr;
+    SharedFunctionInfo* shared = nullptr;
+    std::shared_ptr<ProgramInfo> program;
+    ModuleRecord* module = nullptr;
+    std::vector<Value> registers;
+    uint32_t resume_pc = 0;
+    GeneratorObject* generator = nullptr;
+    // An async function's or module's promise.
+    Value promise, resolve, reject;
+    void trace(Tracer& t) override;
+};
 
 class GeneratorObject : public Object {
 public:
-    GeneratorObject(Object* prototype, bool async);
+    GeneratorObject(Object* prototype, bool async) : Object(prototype), async(async) {}
     ObjectKind kind() const override { return async ? ObjectKind::AsyncGenerator : ObjectKind::Generator; }
     bool async;
     enum class State { SuspendedStart, SuspendedYield, Executing, AwaitingReturn, Completed } state = State::SuspendedStart;
-    std::unique_ptr<Activation> activation;
+    SuspendedFrame* frame = nullptr;
     // An async generator's queued requests (27.6.3.1).
     struct Request {
         Resumption kind;
@@ -150,9 +156,7 @@ public:
         Value resolve, reject;
     };
     std::vector<Request> queue;
-    ~GeneratorObject() override;
     void trace(Tracer& t) override;
-    void finalise() override;
 };
 
 // ---- Modules (16.2.1.6) ----
@@ -160,6 +164,7 @@ public:
 class ModuleRecord : public Cell {
 public:
     std::shared_ptr<const Program> program;
+    std::shared_ptr<ProgramInfo> compiled;
     std::u16string url;
     DeclarativeEnvironment* env = nullptr;
     Object* namespace_object = nullptr;

@@ -156,7 +156,7 @@ Each one is designed here in full before it's built.
    `localStorage`. Designed in full below.
 9. **Bytecode:** the engine compiles each function to bytecode and
    runs that, as V8's Ignition does: a register machine with an
-   accumulator.
+   accumulator. Designed in full below.
 10. **Processes:** the browser process and the renderer process, as
    above.
 
@@ -1599,3 +1599,138 @@ interface: `length`, `key()`, `getItem()`, `setItem()`,
   error.": tinybrowser fires no `error` event at the window for a
   script's errors, so there's nothing for the page to see.
 
+## Stage 9: bytecode
+
+### What changes
+
+The tree-walking interpreter goes. Each function is compiled to
+bytecode the first time it's called, and an interpreter runs the
+bytecode, as V8's Ignition does: the parser and the abstract syntax
+tree stay as they are, and so do the objects, the library and the
+host. Generators and `async` functions pause by keeping their frame
+in the heap, so the coroutine threads and the conservative stack
+scanning go.
+
+```
+source ─► parser ─► tree ─► scope analysis ─► bytecode generator ─► bytecode ─► interpreter
+                                 (once per script)     (once per function, on its first call)
+```
+
+### Scope analysis
+
+When a script or module is compiled, one pass over the whole tree finds
+every scope (function, block, `catch`, `for` with `let`, `switch`,
+class) and what each declares, and resolves each name to its
+declaration. As every script is strict, with no `with` and no direct
+`eval`, every name resolves before the code runs. A variable then
+lives, as V8 decides:
+
+- **In a register,** if no inner function uses it.
+- **In a context slot,** if an inner function does. A context is a
+  small heap object holding one scope's captured variables and a link
+  to the context outside it; a function made by a closure keeps the
+  context it was made in.
+- **By name, as now:** a script's top-level `var`, function and
+  `let`/`const`/`class` (the global object and the global lexical
+  declarations), and a module's top-level declarations and imports
+  (its module environment, which imports read through).
+
+`this`, `new.target` and the function itself are variables of each
+non-arrow function, so an arrow function that uses them captures them
+like any other. A named function expression's name is the function
+itself. Private names (`#x`) are variables of their class's scope,
+each holding the name's private symbol.
+
+`let`, `const` and `class` bindings start as "the hole", a value
+scripts never see, and a read checks for it (`Cannot access 'x' before
+initialization`), except where the compiler knows the binding is
+already set: a later read in the same function and scope, outside a
+`switch`. A derived constructor's `this` is the hole until `super()`.
+
+### The frame
+
+Each call has a frame: the bytecode, the program counter, the
+accumulator, and a register file, laid out as `<this>`,
+`<closure>`, `<new.target>`, `<context>`, the parameters (`a0`,
+`a1`, …), then locals and temporaries (`r0`, `r1`, …). Calls between
+script functions go through C++, as calls into the library do, and
+the stack check guards both.
+
+### Bytecode
+
+As Ignition's: a byte stream, each instruction an opcode and its
+operands, most of them registers, with the accumulator as an
+implicit input and output. `a + b * 2` becomes:
+
+```
+Ldar a1        ; acc = b
+MulSmi [2]     ; acc = acc * 2
+Add a0         ; acc = a + acc
+```
+
+- **Operands** are one byte; a `Wide` or `ExtraWide` prefix makes the
+  next instruction's operands two or four bytes. `Star0` to `Star15`
+  store to the first sixteen registers in one byte.
+- **Constants** (numbers that aren't small integers, strings, inner
+  functions, templates, classes) are in each function's constant pool.
+- **Jumps** are relative; a forward jump whose offset doesn't fit its
+  operand reads it from the constant pool instead (`JumpConstant`,
+  `JumpIfFalseConstant`, …).
+- **Peephole optimisation** as the generator emits: a load of the
+  register just stored (`Star r0; Ldar r0`), a store of the register
+  just loaded, and a load the next instruction overwrites, are left
+  out; so is code after a return, throw or jump that no label or
+  handler reaches. As V8 does, an operand that's a variable already in
+  a register is used where it is, when nothing on the other side can
+  change it (`Add a0`, not `Ldar a0; Star r0; …; Add r0`).
+- The opcodes are Ignition's where tinybrowser has the same operation
+  (`Lda*`, `Sta*`, `Star`, `Mov`, `Get/SetNamedProperty`,
+  `CallProperty`, `Construct`, `TestEqualStrict`, `JumpIfToBooleanFalse`,
+  `CreateClosure`, `PushContext`, `SuspendGenerator`, `Throw`,
+  `Return`, …), and `CallRuntime` reaches the rarer operations, such as
+  defining a class, as Ignition's does.
+
+### Control flow
+
+- **Exceptions:** each function has a handler table, as V8's: a range
+  of bytecode, where its handler starts, and the register holding the
+  context to restore. A `throw` jumps to the innermost handler in the
+  same frame, without C++ exceptions; a C++ exception is used only
+  when an error leaves the frame, or comes back from the library.
+- **`finally`:** as V8's generator compiles it: a break, continue,
+  return or throw out of a `try` block stores a token and a value and
+  jumps into the `finally` block, which then dispatches on the token
+  (`SwitchOnSmiNoFeedback`). A generator's `return()` takes the same
+  path.
+- **Iteration:** `for-of`, spread and array destructuring call the
+  iterator from bytecode, and close it in a `finally`, as the spec
+  says.
+
+### Generators and async functions
+
+- A generator's frame lives in its generator object. `SuspendGenerator`
+  saves the program counter and returns to whoever resumed it;
+  resuming carries on at the `ResumeGenerator` after it, with how it
+  was resumed (next, throw or return) for the bytecode to act on.
+- `await` suspends the same way; the promise's reaction resumes the
+  frame as a job.
+- `yield*` is a loop in bytecode, as V8 compiles it.
+- A module with top-level `await` is evaluated as an async function;
+  the modules after it in the graph wait for it.
+
+### Seeing it
+
+`tinybrowser --print-bytecode URL` prints each function's bytecode as
+it's compiled, in V8's `--print-bytecode` format: the function's
+name, its parameter and register counts, each instruction with its
+offset, bytes and operands, the constant pool and the handler table.
+
+### Where tinybrowser does less than Ignition
+
+- No feedback vectors or inline caches: those need hidden classes,
+  which tinybrowser's objects don't have.
+- Dispatch is a `switch`, where Ignition's handlers are machine code
+  that TurboFan generates.
+- No tiering up: there's no compiler past the bytecode.
+- Each function is compiled when first called, but the whole script is
+  still parsed at once, where V8 preparses inner functions.

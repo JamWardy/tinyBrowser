@@ -34,6 +34,8 @@ void Heap::collect() {
     Tracer tracer;
     for (auto& [id, root] : roots_) root(tracer);
     trace_value_lists(tracer);
+    trace_frames(tracer);
+    trace_bytecode_arrays(tracer);
     while (!tracer.pending.empty()) {
         Cell* c = tracer.pending.back();
         tracer.pending.pop_back();

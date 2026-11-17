@@ -15,8 +15,8 @@ SRCS = main.cpp \
        forms/elements.cpp forms/validation.cpp forms/submit.cpp \
        editing/editor.cpp \
        storage/storage.cpp \
-       js/lexer.cpp js/parser.cpp js/value.cpp js/object.cpp js/runtime.cpp js/coroutine.cpp \
-       js/interpreter.cpp js/modules.cpp js/regexp.cpp \
+       js/lexer.cpp js/parser.cpp js/value.cpp js/object.cpp js/runtime.cpp \
+       js/bytecode.cpp js/scopes.cpp js/compiler.cpp js/interpreter.cpp js/modules.cpp js/regexp.cpp \
        js/builtins/core.cpp js/builtins/number.cpp js/builtins/string.cpp js/builtins/array.cpp \
        js/builtins/collections.cpp js/builtins/promise.cpp js/builtins/json.cpp js/builtins/date.cpp \
        js/builtins/regexp.cpp \

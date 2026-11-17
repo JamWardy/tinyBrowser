@@ -63,12 +63,7 @@ private:
 using Args = std::span<const Value>;
 inline Value arg(Args args, size_t i) { return i < args.size() ? args[i] : Value(); }
 
-// A private name (#x), one per class evaluation.
-class PrivateName : public Cell {
-public:
-    explicit PrivateName(std::u16string d) : description(std::move(d)) {}
-    std::u16string description;
-};
+class PrivateName;
 
 struct PrivateElement {
     PrivateName* name;
@@ -143,6 +138,14 @@ bool validate_and_apply(Object* o, const PropertyKey& key, bool extensible, cons
 
 // Arrays (10.4.2): elements in a vector while dense, else ordinary
 // properties.
+// A private name (#x), one per class evaluation. An object only so a
+// register can hold it; scripts never see one.
+class PrivateName : public Object {
+public:
+    explicit PrivateName(std::u16string d) : Object(nullptr), description(std::move(d)) {}
+    std::u16string description;
+};
+
 class ArrayObject : public Object {
 public:
     explicit ArrayObject(Object* prototype) : Object(prototype) {}

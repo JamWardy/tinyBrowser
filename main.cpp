@@ -1237,13 +1237,19 @@ private:
 }  // namespace
 
 int main(int argc, char** argv) {
-    if (argc != 2) {
-        std::fprintf(stderr, "usage: tinybrowser URL\n");
+    std::vector<const char*> addresses;
+    for (int i = 1; i < argc; i++) {
+        if (std::string(argv[i]) == "--print-bytecode") js::g_print_bytecode = true;
+        else addresses.push_back(argv[i]);
+    }
+    const char* address = addresses.size() == 1 ? addresses[0] : nullptr;
+    if (!address) {
+        std::fprintf(stderr, "usage: tinybrowser [--print-bytecode] URL\n");
         return 2;
     }
-    auto url = net::parse_url(util::utf8_decode(argv[1]));
+    auto url = net::parse_url(util::utf8_decode(address));
     if (!url) {
-        std::fprintf(stderr, "tinybrowser: not a URL: %s\n", argv[1]);
+        std::fprintf(stderr, "tinybrowser: not a URL: %s\n", address);
         return 1;
     }
     Browser browser;

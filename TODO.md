@@ -205,10 +205,20 @@ As in `DESIGN.md`:
 
 ## Stage 9: bytecode
 
-- [ ] Design it in `DESIGN.md`, after reading V8's docs on Ignition
-- [ ] The bytecode compiler
-- [ ] The bytecode interpreter, in place of the tree-walking one
-- [ ] Try it by hand
+As in `DESIGN.md`:
+
+- [x] Design it in `DESIGN.md`, after reading V8's docs on Ignition
+- [x] The bytecode format: opcodes, operand widths, the constant pool,
+      handler and source position tables, and the disassembler
+- [x] Scope analysis: registers, context slots and names
+- [x] The bytecode generator, with peephole optimisation and lazy
+      compilation
+- [x] The interpreter, in place of the tree-walking one
+- [x] Generators, `async` functions and top-level `await` on suspended
+      frames; the coroutine threads removed
+- [x] `--print-bytecode`
+- [ ] Try it by hand: stage 7's scripts and pages, the shop, and
+      timings before and after
 
 ## Stage 10: processes
 

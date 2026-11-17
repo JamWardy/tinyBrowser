@@ -168,6 +168,9 @@ private:
     void register_self();
 };
 void trace_value_lists(Tracer& tracer);
+// The interpreter's running frames, and every function's constants.
+void trace_frames(Tracer& tracer);
+void trace_bytecode_arrays(Tracer& tracer);
 
 // Property keys (section 6.1.7): a string or a symbol.
 struct PropertyKey {

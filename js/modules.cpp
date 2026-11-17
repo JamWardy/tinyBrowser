@@ -145,6 +145,7 @@ ModuleRecord* make_module(std::shared_ptr<const Program> program) {
     auto* m = heap().make<ModuleRecord>();
     m->url = program->url;
     m->program = program;
+    m->compiled = prepare_program(program);
     auto request = [&](const std::u16string& s) {
         if (std::find(m->requested.begin(), m->requested.end(), s) == m->requested.end()) m->requested.push_back(s);
     };
@@ -222,8 +223,7 @@ void link(ModuleRecord* m) {
             throw_syntax_error("The requested module '" + narrow(e.module_request) + "' does not provide an export named '" +
                                narrow(e.import_name) + "'");
     }
-    Realm* realm = current_realm();
-    auto* env = heap().make<ModuleEnvironment>(realm->global_env);
+    auto* env = heap().make<DeclarativeEnvironment>(nullptr);
     m->env = env;
     const Program& p = *m->program;
     for (const auto& item : p.body) {
@@ -255,45 +255,77 @@ void link(ModuleRecord* m) {
     for (const auto& l : p.scope.lexical) env->create(l.name, !l.is_const);
     for (const auto& e : m->local_exports)
         if (e.local_name == u"*default*" && !env->find(e.local_name)) env->create(e.local_name, false);
-    Frame frame;
-    frame.lexical = env;
-    frame.variable = env;
-    frame.module = m;
-    frame.program = m->program;
-    FrameScope scope(frame);
-    for (const FunctionNode* f : p.hoisted_functions) {
-        ScriptFunction* fo = instantiate_function(f, env, nullptr);
-        env->create(f->name, true, Value(fo));
-    }
+    for (const FunctionNode* f : p.hoisted_functions)
+        env->create(f->name, true, Value(make_closure(m->compiled->shared_for(f), nullptr, m)));
     m->status = ModuleRecord::Status::Linked;
 }
 
-// InnerModuleEvaluation, simplified to one module after another: each
-// module's dependencies, then its body, top-level await included.
-void evaluate_module(ModuleRecord* m, Activation* activation, AsyncState* state) {
-    if (m->status == ModuleRecord::Status::Evaluated) {
-        if (!m->evaluation_error.is_empty()) throw ThrowCompletion{m->evaluation_error};
+// The graph's modules, dependencies first (InnerModuleEvaluation's
+// order).
+void evaluation_order(ModuleRecord* m, std::set<ModuleRecord*>& seen, std::vector<ModuleRecord*>& out) {
+    if (!seen.insert(m).second) return;
+    for (const auto& specifier : m->requested) evaluation_order(m->loaded.at(specifier), seen, out);
+    out.push_back(m);
+}
+
+// Evaluates the modules from one on, in order: one with top-level
+// await holds up those after it until its promise settles.
+void evaluate_from(std::vector<ModuleRecord*> order, size_t from, PromiseCapability cap) {
+    auto fail = [&](ModuleRecord* m, Value error) {
+        m->status = ModuleRecord::Status::Evaluated;
+        m->evaluation_error = error;
+        call(cap.reject, Value(), Args(&error, 1));
+    };
+    for (size_t i = from; i < order.size(); i++) {
+        ModuleRecord* m = order[i];
+        if (m->status == ModuleRecord::Status::Evaluated) {
+            if (!m->evaluation_error.is_empty()) {
+                call(cap.reject, Value(), Args(&m->evaluation_error, 1));
+                return;
+            }
+            continue;
+        }
+        // One still evaluating is in a cycle, or waiting on its await.
+        if (m->status == ModuleRecord::Status::Evaluating) continue;
+        m->status = ModuleRecord::Status::Evaluating;
+        Value pending;
+        try {
+            pending = evaluate_module_body(m);
+        } catch (const ThrowCompletion& e) {
+            fail(m, e.value);
+            return;
+        }
+        if (pending.is_undefined()) {
+            m->status = ModuleRecord::Status::Evaluated;
+            continue;
+        }
+        auto settled = [order, i, cap](bool threw) {
+            return [order, i, cap, threw](NativeFunction&, Value, Args args, Object*) -> Value {
+                ModuleRecord* done = order[i];
+                done->status = ModuleRecord::Status::Evaluated;
+                if (threw) {
+                    done->evaluation_error = arg(args, 0);
+                    Value e = arg(args, 0);
+                    call(cap.reject, Value(), Args(&e, 1));
+                } else {
+                    evaluate_from(order, i + 1, cap);
+                }
+                return Value();
+            };
+        };
+        NativeFunction* fulfilled = make_function(u"", 1, settled(false));
+        NativeFunction* rejected = make_function(u"", 1, settled(true));
+        // The functions keep the graph and the promise alive meanwhile.
+        for (NativeFunction* f : {fulfilled, rejected}) {
+            f->keep_alive = order.back();
+            f->slots.push_back(Value(cap.promise));
+            f->slots.push_back(cap.resolve);
+            f->slots.push_back(cap.reject);
+        }
+        perform_promise_then(pending.as_object(), Value(fulfilled), Value(rejected), nullptr);
         return;
     }
-    if (m->status == ModuleRecord::Status::Evaluating) return;
-    m->status = ModuleRecord::Status::Evaluating;
-    try {
-        for (const auto& specifier : m->requested) evaluate_module(m->loaded.at(specifier), activation, state);
-        Frame frame;
-        frame.lexical = m->env;
-        frame.variable = m->env;
-        frame.module = m;
-        frame.program = m->program;
-        frame.activation = activation;
-        frame.async_owner = state;
-        FrameScope scope(frame);
-        execute_list(m->program->body);
-    } catch (const ThrowCompletion& e) {
-        m->status = ModuleRecord::Status::Evaluated;
-        m->evaluation_error = e.value;
-        throw;
-    }
-    m->status = ModuleRecord::Status::Evaluated;
+    call(cap.resolve, Value(), Args());
 }
 
 }  // namespace
@@ -301,28 +333,18 @@ void evaluate_module(ModuleRecord* m, Activation* activation, AsyncState* state)
 Value run_module(ModuleRecord* module) {
     Realm* realm = current_realm();
     PromiseCapability cap = new_promise_capability(Value(realm->promise_constructor));
-    auto* state = heap().make<AsyncState>();
-    state->capability = cap;
-    state->activation = std::make_unique<Activation>();
-    Activation* a = state->activation.get();
-    a->coroutine.set_body([module, a, state] {
-        try {
-            std::set<ModuleRecord*> seen;
-            load_graph(module, seen);
-            link(module);
-            evaluate_module(module, a, state);
-            a->threw = false;
-            a->result = Value();
-        } catch (const ThrowCompletion& e) {
-            a->threw = true;
-            a->result = e.value;
-        }
-        a->done = true;
-        call(a->threw ? state->capability.reject : state->capability.resolve, Value(), Args(&a->result, 1));
-    });
-    // The module stays reachable from the state while it runs.
-    state->keep_alive = module;
-    start_async(state);
+    std::vector<ModuleRecord*> order;
+    try {
+        std::set<ModuleRecord*> seen;
+        load_graph(module, seen);
+        link(module);
+        std::set<ModuleRecord*> visited;
+        evaluation_order(module, visited, order);
+    } catch (const ThrowCompletion& e) {
+        call(cap.reject, Value(), Args(&e.value, 1));
+        return Value(cap.promise);
+    }
+    evaluate_from(order, 0, cap);
     return Value(cap.promise);
 }
 
