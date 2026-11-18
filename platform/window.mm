@@ -1,6 +1,6 @@
-// The window: the app and its menus, and a view that draws the page's
-// display list, scrolls, and passes on the mouse, typing, going back and
-// reloading.
+// The window: the app and its menus, the URL box, and a view that draws
+// the page's display list, scrolls, and passes on the mouse, typing,
+// going back and reloading.
 
 #import <Cocoa/Cocoa.h>
 
@@ -13,6 +13,10 @@ namespace {
 platform::Page* g_page = nullptr;
 NSWindow* g_window = nil;
 std::string g_title = "tinybrowser";
+NSTextField* g_url_field = nil;
+std::string g_url;
+// Typed in since it last showed g_url, while it had focus.
+bool g_url_edited = false;
 
 std::u32string from_ns(NSString* s) { return util::utf8_decode(s.UTF8String ? s.UTF8String : ""); }
 NSString* to_ns(const std::u32string& s) { return [NSString stringWithUTF8String:util::utf8_encode(s).c_str()]; }
@@ -30,6 +34,11 @@ NSString* to_ns(const std::u32string& s) { return [NSString stringWithUTF8String
 - (double)scrollTop;
 - (void)scrollTo:(double)y;
 @end
+
+static PageView* g_view = nil;
+@class UrlBox;
+// Kept here, as the field and the menu hold it weakly.
+static UrlBox* g_url_box = nil;
 
 @implementation PageView {
     double scroll_;
@@ -234,6 +243,54 @@ NSString* to_ns(const std::u32string& s) { return [NSString stringWithUTF8String
 
 @end
 
+// The URL box's Enter and Escape, and ⌘L.
+@interface UrlBox : NSObject <NSTextFieldDelegate>
+@property(weak) NSView* page;
+- (void)focusLocation:(id)sender;
+@end
+
+@implementation UrlBox
+
+- (void)showUrl {
+    g_url_edited = false;
+    g_url_field.stringValue = [NSString stringWithUTF8String:g_url.c_str()];
+    g_url_field.textColor = NSColor.labelColor;
+}
+
+- (void)focusLocation:(id)sender {
+    // Focusing a text field selects all its text.
+    [g_window makeFirstResponder:g_url_field];
+}
+
+- (void)controlTextDidChange:(NSNotification*)note {
+    g_url_edited = true;
+    g_url_field.textColor = NSColor.labelColor;
+}
+
+// Leaving the box keeps what was typed, but the next URL replaces it.
+- (void)controlTextDidEndEditing:(NSNotification*)note {
+    g_url_edited = false;
+}
+
+- (BOOL)control:(NSControl*)control textView:(NSTextView*)view doCommandBySelector:(SEL)command {
+    if (command == @selector(insertNewline:)) {
+        if (!g_page->open_typed(g_url_field.stringValue.UTF8String)) {
+            g_url_field.textColor = NSColor.systemRedColor;
+            return YES;
+        }
+        [g_window makeFirstResponder:self.page];
+        return YES;
+    }
+    if (command == @selector(cancelOperation:)) {
+        [self showUrl];
+        [g_window makeFirstResponder:self.page];
+        return YES;
+    }
+    return NO;
+}
+
+@end
+
 @interface AppDelegate : NSObject <NSApplicationDelegate>
 @end
 
@@ -259,6 +316,12 @@ void run(Page& page) {
         [app_menu addItemWithTitle:@"Quit tinybrowser" action:@selector(terminate:) keyEquivalent:@"q"];
         app_item.submenu = app_menu;
         [menu addItem:app_item];
+        UrlBox* url_box = g_url_box = [UrlBox new];
+        NSMenuItem* file_item = [NSMenuItem new];
+        NSMenu* file_menu = [[NSMenu alloc] initWithTitle:@"File"];
+        [file_menu addItemWithTitle:@"Open Location" action:@selector(focusLocation:) keyEquivalent:@"l"].target = url_box;
+        file_item.submenu = file_menu;
+        [menu addItem:file_item];
         NSMenuItem* edit_item = [NSMenuItem new];
         NSMenu* edit_menu = [[NSMenu alloc] initWithTitle:@"Edit"];
         [edit_menu addItemWithTitle:@"Cut" action:@selector(cut:) keyEquivalent:@"x"];
@@ -269,8 +332,9 @@ void run(Page& page) {
         [menu addItem:edit_item];
         NSMenuItem* go_item = [NSMenuItem new];
         NSMenu* go_menu = [[NSMenu alloc] initWithTitle:@"Go"];
-        [go_menu addItemWithTitle:@"Back" action:@selector(goBack:) keyEquivalent:@"["];
-        [go_menu addItemWithTitle:@"Reload" action:@selector(reload:) keyEquivalent:@"r"];
+        // Sent to the page's view even while the URL box has focus.
+        NSMenuItem* back = [go_menu addItemWithTitle:@"Back" action:@selector(goBack:) keyEquivalent:@"["];
+        NSMenuItem* reload = [go_menu addItemWithTitle:@"Reload" action:@selector(reload:) keyEquivalent:@"r"];
         go_item.submenu = go_menu;
         [menu addItem:go_item];
         app.mainMenu = menu;
@@ -284,8 +348,30 @@ void run(Page& page) {
                           defer:NO];
         g_window.title = [NSString stringWithUTF8String:g_title.c_str()];
         g_window.acceptsMouseMovedEvents = YES;
-        PageView* view = [[PageView alloc] initWithFrame:frame];
-        g_window.contentView = view;
+        // The toolbar with the URL box along the top, the page below it.
+        constexpr double kToolbar = 36;
+        NSView* content = [[NSView alloc] initWithFrame:frame];
+        g_window.contentView = content;
+        PageView* view = [[PageView alloc]
+            initWithFrame:NSMakeRect(0, 0, frame.size.width, frame.size.height - kToolbar)];
+        view.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+        [content addSubview:view];
+        g_view = view;
+        back.target = view;
+        reload.target = view;
+        NSBox* line = [[NSBox alloc] initWithFrame:NSMakeRect(0, frame.size.height - kToolbar, frame.size.width, 1)];
+        line.boxType = NSBoxSeparator;
+        line.autoresizingMask = NSViewWidthSizable | NSViewMinYMargin;
+        [content addSubview:line];
+        g_url_field = [[NSTextField alloc]
+            initWithFrame:NSMakeRect(8, frame.size.height - kToolbar + 6, frame.size.width - 16, 24)];
+        g_url_field.autoresizingMask = NSViewWidthSizable | NSViewMinYMargin;
+        g_url_field.bezelStyle = NSTextFieldRoundedBezel;
+        g_url_field.placeholderString = @"URL";
+        g_url_field.stringValue = [NSString stringWithUTF8String:g_url.c_str()];
+        url_box.page = view;
+        g_url_field.delegate = url_box;
+        [content addSubview:g_url_field];
         [g_window makeFirstResponder:view];
         [view pageChanged];
         [g_window center];
@@ -295,21 +381,29 @@ void run(Page& page) {
     }
 }
 
+void set_url(const std::string& url) {
+    g_url = url;
+    if (g_url_field && !g_url_edited) {
+        g_url_field.stringValue = [NSString stringWithUTF8String:url.c_str()];
+        g_url_field.textColor = NSColor.labelColor;
+    }
+}
+
 void set_title(const std::string& title) {
     g_title = title;
     if (g_window) g_window.title = [NSString stringWithUTF8String:title.c_str()];
 }
 
 void page_changed() {
-    if (g_window) [(PageView*)g_window.contentView pageChanged];
+    if (g_window) [g_view pageChanged];
 }
 
 void page_updated() {
-    if (g_window) [(PageView*)g_window.contentView pageUpdated];
+    if (g_window) [g_view pageUpdated];
 }
 
 void scroll_into_view(double top, double bottom) {
-    if (g_window) [(PageView*)g_window.contentView scrollIntoViewFrom:top to:bottom];
+    if (g_window) [g_view scrollIntoViewFrom:top to:bottom];
 }
 
 void schedule(double delay, std::function<void()> task) {
@@ -320,10 +414,10 @@ void schedule(double delay, std::function<void()> task) {
     });
 }
 
-double scroll_top() { return g_window ? [(PageView*)g_window.contentView scrollTop] : 0; }
+double scroll_top() { return g_window ? [g_view scrollTop] : 0; }
 
 void scroll_to(double y) {
-    if (g_window) [(PageView*)g_window.contentView scrollTo:y];
+    if (g_window) [g_view scrollTo:y];
 }
 
 std::u32string clipboard_text() {

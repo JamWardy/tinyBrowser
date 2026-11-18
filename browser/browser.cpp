@@ -6,6 +6,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <climits>
 #include <cstdio>
 #include <map>
@@ -69,6 +70,27 @@ std::unique_ptr<RendererProcess> launch(std::optional<std::string> site, bool pr
     return std::unique_ptr<RendererProcess>(new RendererProcess{pid, std::move(site), channel, ipc::RendererRemote(channel), {}});
 }
 
+bool is_ascii_digit(char c) { return c >= '0' && c <= '9'; }
+
+// Text typed in the URL box as a URL, as Chrome's url_fixer.cc fixes it
+// up: trimmed, and with http:// when what's before the first ":" can't
+// be a scheme.
+std::optional<net::Url> fix_up(const std::string& typed) {
+    size_t start = typed.find_first_not_of(" \t\n\r\f");
+    if (start == std::string::npos) return std::nullopt;
+    std::string text = typed.substr(start, typed.find_last_not_of(" \t\n\r\f") - start + 1);
+    bool has_scheme = false;
+    if (size_t colon = text.find(':'); colon != std::string::npos && colon > 0) {
+        // "www.example.com:/" has a dot; "localhost:8080/a" has a port.
+        size_t end = text.find_first_of("/?#", colon + 1);
+        std::string after = text.substr(colon + 1, end == std::string::npos ? std::string::npos : end - colon - 1);
+        bool port = !after.empty() && after.size() <= 5 && std::all_of(after.begin(), after.end(), is_ascii_digit) &&
+                    std::stoi(after) <= 65535;
+        has_scheme = text.substr(0, colon).find('.') == std::string::npos && !port;
+    }
+    return net::parse_url(util::utf8_decode(has_scheme ? text : "http://" + text));
+}
+
 class Browser : public platform::Page, public ipc::RendererHost {
 public:
     explicit Browser(bool print_bytecode) : print_bytecode_(print_bytecode) {}
@@ -130,6 +152,15 @@ public:
         navigate(entries_[index_].request, ExistingEntry{index_});
     }
 
+    bool open_typed(const std::string& text) override {
+        auto url = fix_up(text);
+        if (!url) return false;
+        net::Request request;
+        request.url = *url;
+        navigate(std::move(request), NewEntry{false});
+        return true;
+    }
+
     // ---- ipc::RendererHost: what the renderer asks for ----
 
     void Frame(std::vector<paint::Command> list, std::vector<ipc::Font> fonts, double height, bool new_document) override {
@@ -168,6 +199,7 @@ public:
             entries_.push_back({request, document_id_, next_state_++});
             index_ = entries_.size() - 1;
         }
+        platform::set_url(url.serialise());
         reply(entries_[index_].state_id);
     }
 
@@ -253,10 +285,12 @@ private:
         if (!renderer_) return;
         if (result.response) {
             origin_ = net::serialise_origin(result.response->url);
+            platform::set_url(result.response->url.serialise());
             renderer_->remote.CommitNavigation(result.response->url, result.response->header("Content-Type").value_or(""),
                                                result.response->body);
         } else {
             origin_ = net::serialise_origin(request.url);
+            platform::set_url(request.url.serialise());
             renderer_->remote.CommitFailedNavigation(request.url, result.error);
         }
     }
@@ -268,6 +302,7 @@ private:
         const Entry& entry = entries_[target];
         if (entry.document_id == document_id_ && renderer_ && !crashed_) {
             index_ = target;
+            platform::set_url(entry.request.url.serialise());
             renderer_->remote.TraverseSameDocument(entry.request.url, entry.state_id);
             return;
         }

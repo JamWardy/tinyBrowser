@@ -73,12 +73,16 @@ public:
     virtual void scrolled(double y) = 0;
     virtual void back() = 0;
     virtual void reload() = 0;
+    // Enter in the URL box: false if the text isn't a URL, even fixed up.
+    virtual bool open_typed(const std::string& text) = 0;
 };
 
 // Opens the window on page and runs until the user quits.
 void run(Page& page);
 
 void set_title(const std::string& title);
+// What the URL box shows, unless it's being edited.
+void set_url(const std::string& url);
 
 // A new page: scrolls to the top and redraws.
 void page_changed();

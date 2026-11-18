@@ -243,3 +243,16 @@ As in `DESIGN.md`:
       back; a slow page with the window still live; killing the
       renderer; a renderer asking for another site's storage
 
+## Stage 11: the URL box
+
+As in `DESIGN.md`:
+
+- [x] Design it in `DESIGN.md`, after reading Chromium's omnibox and URL
+      fixer
+- [x] The toolbar and its field, ⌘L, Enter and Escape, in
+      `platform/window.mm`
+- [x] The URL shown, and typed URLs fixed up and navigated to, in
+      `browser/browser.cpp`
+- [ ] Try it by hand: typing `localhost:8080`, `127.0.0.1:8765/two.html`,
+      a full URL and `red lamp`; ⌘L and Escape; the URL after a link,
+      `pushState`, Back and a redirect

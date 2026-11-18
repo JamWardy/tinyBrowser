@@ -159,6 +159,8 @@ Each one is designed here in full before it's built.
    accumulator. Designed in full below.
 10. **Processes:** the browser process and the renderer process, as
    above, a renderer per site, in a sandbox. Designed in full below.
+11. **The URL box:** a toolbar with the page's URL, to type one into.
+   Designed in full below.
 
 ## Stage 1: fetch and show text
 
@@ -1967,3 +1969,48 @@ Its wording is tinybrowser's own.
 - `sandbox_init` with a profile string is the deprecated public form of
   what Chrome calls through its own Seatbelt wrapper.
 
+## Stage 11: the URL box
+
+### What it adds
+
+A toolbar above the page with one text field: the URL box, the browser
+process's, as Chrome's omnibox is. It's a Cocoa `NSTextField`, in
+`platform/window.mm`; the page's view sits below it.
+
+### What it shows
+
+The current entry's URL in full, as serialised
+(`http://localhost:8080/?term=lamp`). The browser sets it when a
+navigation commits (the reply's URL, after redirects, or the failed
+request's), when `pushState` or `replaceState` adds or changes an entry,
+and on going back within a document. While the box has focus and its
+text has been edited, a new URL doesn't replace the typed text, as
+Chrome's `ResetDisplayTexts` keeps a draft; it's shown once the edit
+ends.
+
+### Typing a URL
+
+- **⌘L** (File ▸ Open Location) focuses the box and selects its text,
+  as Chrome's omnibox selects all when the user focuses it.
+- **Enter** fixes the text up and navigates: a new history entry,
+  asked for by the browser, so the request has no origin, as the first
+  URL has none. The page's view then takes focus.
+- **Escape** puts the current URL back and gives the page focus.
+
+Fixing up follows Chrome's `url_fixer.cc`:
+
+- Leading and trailing whitespace goes.
+- The text before the first `:` is a scheme, unless it has a `.` in it
+  (`www.example.com:/`), or the `:` is followed by a port, digits up to
+  65535 then the end or `/`, `?` or `#` (`localhost:8080/a`). With no
+  scheme, it's `http://` and the text.
+- The result goes through the URL parser. If it fails, as text with a
+  space in its host does, the box turns red and nothing navigates;
+  Chrome would search instead, but its search engines need `https:`.
+
+### Where tinybrowser does less than Chrome
+
+- No suggestions, no search, and no elided form (`http://` and the
+  trailing `/` are always shown).
+- A typed URL that differs from the current one only by its fragment
+  loads the page again, where Chrome scrolls within it.
