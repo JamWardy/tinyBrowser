@@ -1,0 +1,190 @@
+// The messages between the browser process and a renderer, in a cut-down
+// Mojom: ipc/generate.py writes them into C++. A [Cpp=...] type is an
+// existing C++ type, sent field by field; the fields are listed in its
+// declaration order.
+
+enum Mode [Cpp=net::Mode] { Navigate, SameOrigin, NoCors, Cors };
+enum Credentials [Cpp=net::Credentials] { Omit, SameOrigin, Include };
+enum Destination [Cpp=net::Destination] { Document, Style, Script, Fetch };
+enum ResponseType [Cpp=net::ResponseType] { Basic, Cors, Opaque };
+enum BorderStyle [Cpp=css::BorderStyle] { None, Hidden, Solid, Dashed, Dotted, Double, Groove, Ridge, Inset, Outset };
+enum ControlKind [Cpp=paint::DrawControl::Kind] { Checkbox, Radio, SelectArrow };
+
+struct Header [Cpp=net::Header] {
+    string name;
+    string value;
+};
+
+struct Request [Cpp=net::Request] {
+    string method;
+    Url url;
+    array<Header> headers;
+    string? body;
+    string? origin;
+    Destination destination;
+    Mode mode;
+    Credentials credentials;
+    bool unsafe_request;
+};
+
+struct Response [Cpp=net::Response] {
+    Url url;
+    bool redirected;
+    int32 status;
+    string reason;
+    array<Header> headers;
+    string body;
+    ResponseType type;
+    array<string> exposed_headers;
+};
+
+// ---- The display list ----
+
+struct Colour [Cpp=css::Rgba] {
+    uint8 r;
+    uint8 g;
+    uint8 b;
+    double a;
+};
+
+struct Rect [Cpp=paint::Rect] {
+    double x;
+    double y;
+    double width;
+    double height;
+};
+
+struct FillRect [Cpp=paint::FillRect] {
+    Rect rect;
+    Colour colour;
+    double[4] radii;
+};
+
+struct DrawBorder [Cpp=paint::DrawBorder] {
+    Rect rect;
+    double[4] widths;
+    Colour[4] colours;
+    BorderStyle[4] styles;
+    double[4] radii;
+};
+
+struct DrawText [Cpp=paint::DrawText] {
+    double x;
+    double baseline;
+    string32 text;
+    int32 font;
+    Colour colour;
+};
+
+struct BeginOpacity [Cpp=paint::BeginOpacity] {
+    double opacity;
+};
+
+struct EndOpacity [Cpp=paint::EndOpacity] {};
+
+struct BeginClip [Cpp=paint::BeginClip] {
+    Rect rect;
+};
+
+struct EndClip [Cpp=paint::EndClip] {};
+
+struct DrawControl [Cpp=paint::DrawControl] {
+    ControlKind kind;
+    Rect rect;
+    bool checked;
+    bool disabled;
+    Colour colour;
+};
+
+struct DrawFocusRing [Cpp=paint::DrawFocusRing] {
+    Rect rect;
+    double[4] radii;
+};
+
+variant Command [Cpp=paint::Command] {
+    FillRect, DrawBorder, DrawText, BeginOpacity, EndOpacity, BeginClip, EndClip, DrawControl, DrawFocusRing
+};
+
+struct FontFamily [Cpp=css::FontFamily] {
+    string32 name;
+    bool generic;
+};
+
+// A font a renderer found, for the browser to find too.
+struct FontRequest [Cpp=platform::FontRequest] {
+    array<FontFamily> families;
+    double size;
+    int32 weight;
+    bool italic;
+};
+
+struct Font {
+    int32 id;
+    FontRequest request;
+};
+
+// ---- Input ----
+
+struct Key [Cpp=platform::Page::Key] {
+    string16 key;
+    string16 code;
+    bool shift;
+    bool control;
+    bool alt;
+    bool meta;
+    bool repeat;
+};
+
+struct StorageItem {
+    string16 key;
+    string16 value;
+};
+
+// Implemented in the renderer; the browser calls it.
+interface Renderer {
+    CommitNavigation(Url url, string content_type, string body);
+    CommitFailedNavigation(Url url, string message);
+    TraverseSameDocument(Url url, int32 state_id);
+    Resize(double width, double height);
+    Scrolled(double y);
+
+    MouseDown(double x, double y, int32 clicks, bool shift);
+    MouseDragged(double x, double y);
+    MouseUp(double x, double y);
+    MouseMoved(double x, double y);
+    // Whether the page scrolled something of its own with it.
+    Wheel(double x, double y, double dy) => (bool handled);
+    // False if the page cancelled it.
+    KeyEvent(bool down, Key key) => (bool go);
+    InsertText(string32 text);
+    Command(string name);
+};
+
+// Implemented in the browser; a renderer calls it.
+interface RendererHost {
+    Frame(array<Command> list, array<Font> fonts, double height, bool new_document);
+    SetTitle(string title);
+    ScrollTo(double y);
+    ScrollIntoView(double top, double bottom);
+
+    Navigate(Request request, bool replace);
+    // The current entry's state id, after adding or replacing it.
+    [Sync] AddHistoryEntry(Url url, bool replace) => (int32 state_id);
+    HistoryGo(int32 delta);
+    [Sync] HistoryLength() => (int32 length);
+
+    // A response, or an error's message, and whether CORS blocked it.
+    [Sync] Fetch(Request request) => (Response? response, string error, bool cors);
+
+    // Titled by the browser with the page's origin, as Chrome's are.
+    [Sync] RunModalAlertDialog(string message) => ();
+    [Sync] RunModalConfirmDialog(string message) => (bool ok);
+
+    [Sync] ClipboardText() => (string32 text);
+    SetClipboardText(string32 text);
+
+    [Sync] StorageGetAll(bool local, string origin) => (array<StorageItem> items);
+    StoragePut(bool local, string origin, string16 key, string16 value);
+    StorageDelete(bool local, string origin, string16 key);
+    StorageClear(bool local, string origin);
+};

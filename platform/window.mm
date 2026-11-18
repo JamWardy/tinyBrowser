@@ -1,5 +1,6 @@
 // The window: the app and its menus, and a view that draws the page's
-// display list, scrolls, and passes on the mouse, typing and going back.
+// display list, scrolls, and passes on the mouse, typing, going back and
+// reloading.
 
 #import <Cocoa/Cocoa.h>
 
@@ -32,7 +33,6 @@ NSString* to_ns(const std::u32string& s) { return [NSString stringWithUTF8String
 
 @implementation PageView {
     double scroll_;
-    NSTimer* blink_;
 }
 
 // Top-left origin, as the page's coordinates have.
@@ -44,40 +44,32 @@ NSString* to_ns(const std::u32string& s) { return [NSString stringWithUTF8String
     return YES;
 }
 
-- (void)clampScroll {
+// Every change to the scroll position goes through here, so the page
+// hears of each.
+- (void)setScroll:(double)y {
     double most = std::max(0.0, g_page->height() - self.bounds.size.height);
-    scroll_ = std::clamp(scroll_, 0.0, most);
-}
-
-- (void)startBlinking {
-    if (blink_) return;
-    blink_ = [NSTimer scheduledTimerWithTimeInterval:0.5
-                                             repeats:YES
-                                               block:^(NSTimer*) {
-                                                 g_page->blink();
-                                                 [self setNeedsDisplay:YES];
-                                               }];
+    y = std::clamp(y, 0.0, most);
+    if (y != scroll_) {
+        scroll_ = y;
+        g_page->scrolled(y);
+    }
+    [self setNeedsDisplay:YES];
 }
 
 - (void)pageChanged {
-    scroll_ = 0;
     g_page->layout(self.bounds.size.width, self.bounds.size.height);
-    [self setNeedsDisplay:YES];
-    [self startBlinking];
+    [self setScroll:0];
 }
 
 - (void)pageUpdated {
     g_page->layout(self.bounds.size.width, self.bounds.size.height);
-    [self clampScroll];
-    [self setNeedsDisplay:YES];
+    [self setScroll:scroll_];
 }
 
 - (void)scrollIntoViewFrom:(double)top to:(double)bottom {
     double height = self.bounds.size.height;
-    if (top < scroll_) scroll_ = top;
-    else if (bottom > scroll_ + height) scroll_ = bottom - height;
-    [self clampScroll];
-    [self setNeedsDisplay:YES];
+    if (top < scroll_) [self setScroll:top];
+    else if (bottom > scroll_ + height) [self setScroll:bottom - height];
 }
 
 - (double)scrollTop {
@@ -85,15 +77,13 @@ NSString* to_ns(const std::u32string& s) { return [NSString stringWithUTF8String
 }
 
 - (void)scrollTo:(double)y {
-    scroll_ = y;
-    [self clampScroll];
-    [self setNeedsDisplay:YES];
+    [self setScroll:y];
 }
 
 - (void)setFrameSize:(NSSize)size {
     [super setFrameSize:size];
     g_page->layout(size.width, size.height);
-    [self clampScroll];
+    [self setScroll:scroll_];
 }
 
 - (void)drawRect:(NSRect)dirty {
@@ -110,10 +100,7 @@ NSString* to_ns(const std::u32string& s) { return [NSString stringWithUTF8String
     // A mouse wheel gives lines, a trackpad points.
     if (!event.hasPreciseScrollingDeltas) dy *= 16;
     NSPoint point = [self convertPoint:event.locationInWindow fromView:nil];
-    if (g_page->wheel(point.x, point.y + scroll_, dy)) return;
-    scroll_ -= dy;
-    [self clampScroll];
-    [self setNeedsDisplay:YES];
+    g_page->wheel(point.x, point.y + scroll_, dy, [self, dy] { [self setScroll:scroll_ - dy]; });
 }
 
 - (NSPoint)pagePoint:(NSEvent*)event {
@@ -179,15 +166,19 @@ NSString* to_ns(const std::u32string& s) { return [NSString stringWithUTF8String
 }
 
 - (void)keyDown:(NSEvent*)event {
-    if (g_page->key_event(true, [self keyFor:event])) [self interpretKeyEvents:@[ event ]];
+    g_page->key_event(true, [self keyFor:event], [self, event] { [self interpretKeyEvents:@[ event ]]; });
 }
 
 - (void)keyUp:(NSEvent*)event {
-    g_page->key_event(false, [self keyFor:event]);
+    g_page->key_event(false, [self keyFor:event], nullptr);
 }
 
 - (void)goBack:(id)sender {
     g_page->back();
+}
+
+- (void)reload:(id)sender {
+    g_page->reload();
 }
 
 // The Edit menu's commands, sent to the view as first responder.
@@ -279,6 +270,7 @@ void run(Page& page) {
         NSMenuItem* go_item = [NSMenuItem new];
         NSMenu* go_menu = [[NSMenu alloc] initWithTitle:@"Go"];
         [go_menu addItemWithTitle:@"Back" action:@selector(goBack:) keyEquivalent:@"["];
+        [go_menu addItemWithTitle:@"Reload" action:@selector(reload:) keyEquivalent:@"r"];
         go_item.submenu = go_menu;
         [menu addItem:go_item];
         app.mainMenu = menu;

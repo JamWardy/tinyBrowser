@@ -131,6 +131,10 @@ class Navigator : public dom::ScriptWrappable {};
 class Storage : public dom::ScriptWrappable {
 public:
     storage::Area* area = nullptr;
+    // Which area, for telling the browser of each change.
+    bool local = true;
+    std::string origin;
+    Page* page = nullptr;
 };
 class Crypto : public dom::ScriptWrappable {};
 

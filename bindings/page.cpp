@@ -137,7 +137,7 @@ std::optional<std::u16string> Page::fetch_script(dom::Element& script, net::Url&
     net::Request request = script_request(url, module, script.attribute(U"crossorigin"));
     if (module) module_credentials_[js::to_u16(url.serialise())] = request.credentials;
     try {
-        net::Response r = net::fetch(request);
+        net::Response r = hooks.fetch(request);
         if (r.status < 200 || r.status > 299) {
             std::fprintf(stderr, "GET %s %d\n", url.serialise().c_str(), r.status);
             fire(u"error", script);
@@ -284,7 +284,7 @@ js::ModuleRecord* Page::load_module(const std::u16string& referrer_url, const st
     module_credentials_[key] = request.credentials;
     net::Response r;
     try {
-        r = net::fetch(request);
+        r = hooks.fetch(request);
     } catch (const net::NetworkError& e) {
         if (dynamic_cast<const net::CorsError*>(&e)) {
             std::printf("%s\n", e.what());

@@ -42,8 +42,14 @@ public:
     virtual void submit_form(forms::FormElement& form, dom::Element* submitter, bool from_submit_method) = 0;
     virtual void reset_form(forms::FormElement& form) = 0;
     virtual void report_validity(forms::Control& control) = 0;
-    // The window's sessionStorage area for an origin.
-    virtual storage::Area& session_storage(const std::string& origin) = 0;
+    // Fetch, in the browser: throws net::NetworkError or net::CorsError.
+    virtual net::Response fetch(const net::Request& request) = 0;
+    // A copy of an origin's localStorage or sessionStorage area, read
+    // from the browser the first time; each change is sent back.
+    virtual storage::Area& storage_area(bool local, const std::string& origin) = 0;
+    virtual void storage_put(bool local, const std::string& origin, const std::u16string& key, const std::u16string& value) = 0;
+    virtual void storage_delete(bool local, const std::string& origin, const std::u16string& key) = 0;
+    virtual void storage_clear(bool local, const std::string& origin) = 0;
 };
 
 class Page : public js::Host, public html::ParseHooks {

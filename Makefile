@@ -8,6 +8,9 @@ OBJCXXFLAGS = $(CXXFLAGS) -fobjc-arc
 LDLIBS = -framework Cocoa -framework CoreText
 
 SRCS = main.cpp \
+       browser/browser.cpp browser/network.cpp browser/site.cpp \
+       renderer/renderer.cpp \
+       ipc/channel.cpp build/ipc/page.cpp \
        util/utf8.cpp \
        net/url.cpp net/http.cpp net/fetch.cpp \
        html/input.cpp html/tokeniser.cpp html/tree_builder.cpp \
@@ -54,6 +57,20 @@ build/css/html_css.inc: css/html.css
 
 build/css/cascade.o: build/css/html_css.inc
 
+# The renderer's sandbox profile, built in the same way.
+build/renderer/renderer_sb.inc: renderer/renderer.sb
+	@mkdir -p $(dir $@)
+	{ printf 'R"sb('; cat $<; printf ')sb"\n'; } > $@
+
+build/renderer/renderer.o: build/renderer/renderer_sb.inc
+
+# The messages between the processes, written from ipc/page.mojom.
+build/ipc/page.h build/ipc/page.cpp: ipc/page.mojom ipc/generate.py
+	python3 ipc/generate.py ipc/page.mojom
+	@touch build/ipc/page.h build/ipc/page.cpp
+
+$(filter build/browser/%.o build/renderer/%.o build/build/ipc/%.o,$(OBJS)): build/ipc/page.h
+
 # The DOM's bindings, written from the IDL; generate.py leaves the files
 # alone when they come out the same, so nothing rebuilds needlessly.
 IDL = $(wildcard bindings/*.idl)
@@ -61,7 +78,7 @@ build/bindings/impl.h build/bindings/generated.cpp: $(IDL) bindings/generate.py
 	python3 bindings/generate.py $(IDL)
 	@touch build/bindings/impl.h build/bindings/generated.cpp
 
-$(filter build/bindings/%.o build/build/%.o build/main.o,$(OBJS)): build/bindings/impl.h
+$(filter build/bindings/%.o build/build/%.o build/renderer/%.o,$(OBJS)): build/bindings/impl.h
 
 clean:
 	rm -rf build tinybrowser

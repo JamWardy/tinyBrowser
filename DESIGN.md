@@ -119,11 +119,11 @@ What a page may do across origins follows WHATWG Fetch:
 
 ## Processes
 
-At first, one process does it all. Later, as a stage, it's split as
-Chrome is:
+At first, one process does it all. From stage 10 it's split as Chrome
+is:
 
-- **The browser process:** the window, input, and the network: it
-  fetches each page it navigates to.
+- **The browser process:** the window, input, history, the network,
+  storage and the clipboard: it fetches each page it navigates to.
 - **The renderer process:** parsing, style, layout, paint and the
   engine, for the page, with no network or window of its own; it asks
   the browser process for both.
@@ -158,7 +158,7 @@ Each one is designed here in full before it's built.
    runs that, as V8's Ignition does: a register machine with an
    accumulator. Designed in full below.
 10. **Processes:** the browser process and the renderer process, as
-   above.
+   above, a renderer per site, in a sandbox. Designed in full below.
 
 ## Stage 1: fetch and show text
 
@@ -1444,8 +1444,8 @@ is not a function`, then the script's URL and line. The page goes on.
   modules that import it wait for it to finish.
 - No `document.write`, workers, `element.style`, `getComputedStyle`
   or `MutationObserver`.
-- Requests block the window while they wait; loading off the main
-  thread is for stage 10's processes.
+- A request blocks the page's scripts while it waits; from stage 10
+  it no longer blocks the window.
 - Scripts are decoded as UTF-8 whatever their `charset`.
 - `WeakMap` and `WeakSet` hold their keys strongly; `normalize()`
   returns the string unchanged; `localeCompare` compares code units;
@@ -1734,3 +1734,236 @@ offset, bytes and operands, the constant pool and the handler table.
 - No tiering up: there's no compiler past the bytecode.
 - Each function is compiled when first called, but the whole script is
   still parsed at once, where V8 preparses inner functions.
+
+## Stage 10: processes
+
+### What changes
+
+tinybrowser becomes two kinds of process, as Chrome is: one browser
+process, and a renderer process for the page. A renderer has no network
+and no window; it can't open files or sockets, as a sandbox stops it, so
+a page that takes over its renderer still can't reach anything the
+browser doesn't hand it.
+
+```
+                browser process                          renderer process
+  window ─ input ─────────────────────────────────────► hit testing, events, scripts
+  window ◄─ draw ◄──────────── display list ◄────────── style, layout, paint
+  history, navigation ─ network thread ─ body ─────────► parse, build the DOM
+  network thread ◄─── Fetch ◄────────────────────────── scripts, style sheets, fetch()
+  localStorage, sessionStorage, clipboard, dialogs ◄──── the page's objects
+```
+
+It's one binary. `tinybrowser URL` is the browser process; it starts
+each renderer as `tinybrowser --type=renderer`, with `posix_spawn` and
+one end of a `socketpair` as file descriptor 3. `--print-bytecode` is
+passed on, as the engine is in the renderer. A renderer's console
+output goes to the same terminal.
+
+The code splits the same way:
+
+```
+browser/    the browser process: navigation, history, renderers and
+            their sites, the network thread, storage
+renderer/   the renderer process: the page (stage 9's Browser class,
+            less what moved), and its sandbox profile
+ipc/        the messages between them: the interface file, its
+            generator and the channel
+```
+
+`platform/` is shared: the browser uses the window and drawing, the
+renderer measures text with CoreText, which Chrome's renderer sandbox
+allows (`allow-font-access` in `renderer.sb`).
+
+### Sites
+
+Each renderer is locked to one site, from before it's given any content
+until it exits, as Chrome's site-per-process is. A URL's site is its
+scheme and registrable domain, with no port, as Chrome's
+`SiteInfo::GetSiteForOrigin` makes it: `http://shop.example.co.uk:8080/a`
+is `http://example.co.uk`.
+
+- **The registrable domain** is from the Public Suffix List, its
+  private section included, as Chrome's `INCLUDE_PRIVATE_REGISTRIES`.
+  The prevailing rule for a host is an exception rule (`!`) if one
+  matches, with its leftmost label removed; else the matching rule with
+  the most labels, a wildcard (`*`) matching any one label; else `*`.
+  The public suffix is the host's labels that rule matches, and the
+  registrable domain is one more label.
+- **A host with no registrable domain** is its own site: an IP address,
+  `localhost`, or a public suffix. So all of `http://localhost`'s ports
+  are one site, `http://localhost`.
+- **The list** is `net/public_suffixes.inc`, written by
+  `net/make_public_suffixes.py` from `public_suffix_list.dat`
+  (https://publicsuffix.org/list/), as `html/entities.inc` is: one rule
+  per line, internationalised labels in Punycode (`xn--`), as hosts
+  are after the URL parser.
+
+### Choosing a renderer
+
+When a navigation's reply arrives, the browser picks a renderer for the
+site of the reply's URL, after redirects:
+
+- The current renderer, if it's locked to that site.
+- Otherwise a new one, locked to it; the old one is told nothing and
+  its channel closed, and it exits when it reads the end of it.
+- An error page (a page that didn't load) goes in a renderer locked to
+  no site, as Chrome keeps error pages in an error-page process: a
+  request or storage call from it is a bad message.
+
+There's one renderer at a time, as there's one window. Going back to a
+same-document history entry needs no navigation, so it stays in its
+renderer.
+
+### Messages
+
+Messages are typed calls on interfaces, as Mojo's are, declared in
+`ipc/page.mojom`, a cut-down Mojom, and written into C++ by
+`ipc/generate.py`, as Mojo's bindings are generated from `.mojom` files:
+
+- **Interfaces:** `Renderer`, which the renderer implements and the
+  browser calls, and `RendererHost`, the other way.
+- **Methods** take arguments and may have a reply (`=> (bool ok)`). A
+  reply comes back as a callback, or, for a method marked `[Sync]`,
+  the call waits for it. Only the renderer makes sync calls, so a
+  renderer that hangs can't hang the browser.
+- **Types:** `bool`, `int32`, `uint8`, `uint16`, `double`, `string`
+  (UTF-8), `string16`, `string32`, `array<T>`, `T?`, `T[N]`, enums and
+  structs mapped onto the C++ ones (`[Cpp=net::Request]`), and
+  variants mapped onto `std::variant`, such as the display list's
+  commands. A `Url` crosses as its serialisation and is parsed again,
+  as Chrome's `url.mojom.Url` is.
+- **The channel** carries each message as its length, its method,
+  a request id for a reply, and its arguments. Both ends write without
+  blocking, keeping what didn't fit for when the socket can take it,
+  so neither waits on the other with a full socket. While a sync call
+  waits, other messages that arrive are kept and handled, in order,
+  once it returns.
+- **A bad message:** something a renderer mustn't ask for, such as
+  another site's storage, ends it, as Chrome's `ReportBadMessage`
+  does, and the window shows the crash page.
+
+`Renderer`:
+
+| Method | What it does |
+|---|---|
+| `CommitNavigation(url, content_type, body, …)` | Loads a document from a reply's body, as Chrome's `CommitNavigation` |
+| `CommitFailedNavigation(url, message)` | Loads the error page |
+| `TraverseSameDocument(url, state_id)` | Back or forward within the document: its URL, `popstate` and `hashchange` |
+| `Resize(width, height)` | The window's size |
+| `Scrolled(y)` | The window scrolled |
+| Mouse, wheel, key, text and command methods | Stage 6's input, as `platform::Page` takes it; the wheel and key events reply whether the page took them |
+
+`RendererHost`:
+
+| Method | What it does |
+|---|---|
+| `Frame(list, fonts, height, new_document)` | The page painted: its display list and the fonts it uses |
+| `SetTitle`, `ScrollTo`, `ScrollIntoView` | The window |
+| `Navigate(request, replace)` | A link, a form, `location` |
+| `[Sync] AddHistoryEntry`, `HistoryGo`, `[Sync] HistoryLength` | `pushState` and `replaceState`, which get the entry's state id back; `history.go()`; `history.length` |
+| `[Sync] Fetch(request)` | A script, style sheet or `fetch()`, through the network thread |
+| `[Sync] RunModalAlertDialog`, `[Sync] RunModalConfirmDialog` | `alert` and `confirm`, sync as Chrome's are; the browser titles them with the page's origin |
+| `[Sync] ClipboardText`, `SetClipboardText` | Copy and paste |
+| `[Sync] StorageGetAll`, `StoragePut`, `StorageDelete`, `StorageClear` | `localStorage` and `sessionStorage` |
+
+### Navigation
+
+As Chrome's: the browser fetches the page, then commits it to a
+renderer.
+
+1. A navigation comes from the window (the first URL, Back, Reload) or
+   from the renderer (`Navigate`, `HistoryGo`). The latest one asked
+   for wins; a reply to an older one is dropped.
+2. The browser's network thread fetches it, so the window stays live
+   while it waits.
+3. On the reply, the browser chooses a renderer, adds or replaces the
+   history entry, and sends `CommitNavigation` with the whole body. An
+   error sends `CommitFailedNavigation` to the error-page renderer.
+4. The renderer parses and runs the page, and sends a `Frame` with
+   `new_document` set, at which the window scrolls to the top.
+
+History entries live in the browser: each entry's request, its
+document's id, and its state's id. Going back to an entry with the
+current document sends `TraverseSameDocument`; otherwise it's a
+navigation, with stage 6's form resubmission dialog for a `POST`.
+**Reload** (⌘R, in the Go menu) navigates to the current entry again,
+with the same dialog for a `POST`.
+
+### Frames and input
+
+- The renderer lays out and paints as before, then sends the display
+  list in a `Frame`. A `FontId` is the renderer's, so the frame carries
+  each new font's family list, size, weight and style once; the
+  browser finds its own font for each and maps the ids.
+- The window keeps the last frame and draws it, scrolled. It owns the
+  scroll position and sends `Scrolled` on each change; the renderer
+  keeps a copy for `scrollY` and events' coordinates, and asks for
+  scrolling with `ScrollTo` and `ScrollIntoView`.
+- Input goes to the renderer as messages, in order, with page
+  coordinates. A key event's reply says whether the page cancelled it;
+  if not, the window then gives the key to Cocoa's text input, which
+  sends the text or command on. A wheel event's reply says whether the
+  page scrolled something with it, such as a textarea; if not, the
+  window scrolls.
+- The caret blinks on a timer in the renderer, which sends a frame each
+  time.
+
+### Requests from the page
+
+The renderer's requests (scripts, style sheets, `fetch()`) go to the
+browser as sync `Fetch` calls, and the browser runs them through Fetch
+on its network thread, so CORS is checked in the browser, as Chrome's
+network service checks it. A request's origin must be of the
+renderer's site; one that isn't is a bad message.
+
+### Storage
+
+The browser keeps every storage area, and renderers use them as
+Chrome's `StorageArea` interface does:
+
+- A renderer reads an origin's whole area with a sync `StorageGetAll`
+  the first time a page uses it, keeps a copy, and sends each change
+  without waiting for a reply.
+- The quota is checked in both: in the renderer, to answer `setItem`
+  at once, and in the browser, which doesn't trust it, as Chrome's
+  10 MiB quota is "enforced in renderer processes and the browser
+  process".
+- An origin not of the renderer's site is a bad message.
+
+### The sandbox
+
+The renderer applies `renderer/renderer.sb`, built into the binary, with
+`sandbox_init` before it reads its first message. As Chrome's
+`renderer.sb` and `common.sb`, it denies everything by default
+(`deny default`), then allows only reading the system's libraries and
+fonts, and the font services CoreText asks (`com.apple.fonts`,
+`com.apple.FontObjectsServer`). So no network, no files to write, and
+no window server. File descriptors already open, such as its socket and
+the terminal, still work, as Chrome's sandbox README says. Chrome's
+browser compiles the profile and sends it to the child; tinybrowser's
+renderer applies its own.
+
+### When a renderer crashes
+
+The browser notices the channel close or the process end when it
+didn't close it, and draws a crash page itself in place of the page:
+"This page crashed", and "Reload with ⌘R". Reload, Back or a new
+navigation starts a new renderer, as Chrome's sad tab's reload does.
+Its wording is tinybrowser's own.
+
+### Where tinybrowser does less than Chrome
+
+- One renderer at a time: no spare renderer started ahead, no process
+  limit or reuse, and no iframes, so no out-of-process frames.
+- The body is sent whole in `CommitNavigation`, where Chrome streams it
+  through a data pipe as it arrives.
+- No compositor or GPU process: the renderer sends its display list and
+  the browser draws it, where Chrome's renderer sends compositor frames
+  to the GPU process.
+- The network runs on a thread in the browser, where Chrome's network
+  service is a process of its own.
+- No `beforeunload` or `unload`.
+- `sandbox_init` with a profile string is the deprecated public form of
+  what Chrome calls through its own Seatbelt wrapper.
+

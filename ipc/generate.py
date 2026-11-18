@@ -1,0 +1,315 @@
+"""Writes the C++ for the messages in ipc/page.mojom, as Mojo's bindings
+generator does for .mojom files: for each type, how it's written and
+read; for each interface, a class to implement it, a Remote that calls
+it over a channel, and bind(), which hands a channel's calls to an
+implementation.
+
+From tinybrowser/: python3 ipc/generate.py ipc/page.mojom
+writes build/ipc/page.h and build/ipc/page.cpp.
+"""
+
+import os
+import re
+import sys
+
+TOKEN = re.compile(r"""
+    (?P<space>\s+|//[^\n]*)
+  | (?P<number>\d+)
+  | (?P<ident>[A-Za-z_][A-Za-z0-9_:]*)
+  | (?P<arrow>=>)
+  | (?P<other>[^\s])
+""", re.X)
+
+BASIC = {
+    "bool": "bool", "int32": "int", "uint8": "uint8_t", "uint16": "uint16_t", "double": "double",
+    "string": "std::string", "string16": "std::u16string", "string32": "std::u32string", "Url": "net::Url",
+}
+
+
+class Parser:
+    def __init__(self, text):
+        self.tokens = [m.group(m.lastgroup) for m in TOKEN.finditer(text) if m.lastgroup != "space"]
+        self.at = 0
+        self.enums, self.structs, self.variants, self.interfaces = [], [], [], []
+        self.cpp = {}  # each declared name's C++ type
+
+    def peek(self):
+        return self.tokens[self.at] if self.at < len(self.tokens) else None
+
+    def take(self, expected=None):
+        token = self.peek()
+        if token is None or (expected is not None and token != expected):
+            sys.exit(f"generate.py: expected {expected!r}, got {token!r}")
+        self.at += 1
+        return token
+
+    def attributes(self):
+        found = {}
+        while self.peek() == "[":
+            self.take("[")
+            name = self.take()
+            found[name] = None
+            if self.peek() == "=":
+                self.take("=")
+                found[name] = self.take()
+            self.take("]")
+        return found
+
+    def type(self):
+        name = self.take()
+        if name == "array":
+            self.take("<")
+            t = ("array", self.type())
+            self.take(">")
+        else:
+            if name not in BASIC and name not in self.cpp:
+                sys.exit(f"generate.py: unknown type {name}")
+            t = ("named", name)
+        while self.peek() in ("?", "["):
+            if self.take() == "?":
+                t = ("optional", t)
+            else:
+                n = self.take()
+                self.take("]")
+                t = ("fixed", t, n)
+        return t
+
+    def fields(self, close):
+        out = []
+        while self.peek() != close:
+            t = self.type()
+            out.append((t, self.take()))
+            if self.peek() == ",":
+                self.take(",")
+            elif close == "}":
+                self.take(";")
+        return out
+
+    def parse(self):
+        while self.peek():
+            kind = self.take()
+            if kind == "interface":
+                self.interface()
+                continue
+            name = self.take()
+            cpp = self.attributes().get("Cpp")
+            self.cpp[name] = cpp or name
+            self.take("{")
+            if kind == "enum":
+                values = []
+                while self.peek() != "}":
+                    values.append(self.take())
+                    if self.peek() == ",":
+                        self.take(",")
+                self.enums.append((name, cpp, values))
+            elif kind == "struct":
+                self.structs.append((name, cpp, self.fields("}")))
+            elif kind == "variant":
+                alternatives = []
+                while self.peek() != "}":
+                    alternatives.append(self.take())
+                    if self.peek() == ",":
+                        self.take(",")
+                self.variants.append((name, cpp, alternatives))
+            self.take("}")
+            if self.peek() == ";":
+                self.take(";")
+
+    def interface(self):
+        name = self.take()
+        self.take("{")
+        methods = []
+        while self.peek() != "}":
+            sync = "Sync" in self.attributes()
+            method = self.take()
+            self.take("(")
+            params = self.fields(")")
+            self.take(")")
+            results = None
+            if self.peek() == "=>":
+                self.take("=>")
+                self.take("(")
+                results = self.fields(")")
+                self.take(")")
+            self.take(";")
+            methods.append((method, params, results, sync))
+        self.take("}")
+        if self.peek() == ";":
+            self.take(";")
+        self.interfaces.append((name, methods))
+
+
+def cpp_type(t, cpp):
+    if t[0] == "array":
+        return f"std::vector<{cpp_type(t[1], cpp)}>"
+    if t[0] == "optional":
+        return f"std::optional<{cpp_type(t[1], cpp)}>"
+    if t[0] == "fixed":
+        return f"std::array<{cpp_type(t[1], cpp)}, {t[2]}>"
+    return BASIC.get(t[1]) or cpp[t[1]]
+
+
+def generate(p):
+    h, c = [], []
+    h.append("// Generated by ipc/generate.py from ipc/page.mojom.\n#pragma once\n")
+    for inc in ("functional", "tuple", "ipc/channel.h", "net/http.h", "paint/display_list.h", "platform/platform.h"):
+        h.append(f'#include <{inc}>' if "/" not in inc else f'#include "{inc}"')
+    h.append("\nnamespace ipc {\n")
+    c.append('// Generated by ipc/generate.py from ipc/page.mojom.\n#include "build/ipc/page.h"\n\n#include "util/utf8.h"\n\nnamespace ipc {\n')
+
+    # Structs with no C++ type of their own are declared here.
+    for name, cpp, fields in p.structs:
+        if cpp:
+            continue
+        h.append(f"struct {name} {{")
+        for t, field in fields:
+            h.append(f"    {cpp_type(t, p.cpp)} {field}{{}};")
+        h.append("};\n")
+
+    # How each is written and read.
+    h.append("template <>\nstruct Codec<net::Url> {\n    static void write(Writer& w, const net::Url& v);\n"
+             "    static void read(Reader& r, net::Url& v);\n};\n")
+    c.append("// A URL crosses as its serialisation, as url.mojom.Url does.\n"
+             "void Codec<net::Url>::write(Writer& w, const net::Url& v) { ipc::write(w, v.serialise()); }\n"
+             "void Codec<net::Url>::read(Reader& r, net::Url& v) {\n    std::string s;\n    ipc::read(r, s);\n"
+             "    auto url = net::parse_url(util::utf8_decode(s));\n"
+             "    if (!url) throw BadMessage(\"not a URL\");\n    v = std::move(*url);\n}\n")
+    for name, cpp, values in p.enums:
+        h.append(f"template <>\nstruct Codec<{cpp}> : EnumCodec<{cpp}, {len(values)}> {{}};")
+        for i, v in enumerate(values):
+            h.append(f"static_assert(static_cast<uint32_t>({cpp}::{v}) == {i});")
+        h.append("")
+    for name, cpp, fields in p.structs:
+        t = cpp or name
+        h.append(f"template <>\nstruct Codec<{t}> {{\n    static void write(Writer& w, const {t}& v);\n"
+                 f"    static void read(Reader& r, {t}& v);\n}};\n")
+        c.append(f"void Codec<{t}>::write([[maybe_unused]] Writer& w, [[maybe_unused]] const {t}& v) {{")
+        for _, field in fields:
+            c.append(f"    ipc::write(w, v.{field});")
+        c.append("}")
+        c.append(f"void Codec<{t}>::read([[maybe_unused]] Reader& r, [[maybe_unused]] {t}& v) {{")
+        for _, field in fields:
+            c.append(f"    ipc::read(r, v.{field});")
+        c.append("}\n")
+    for name, cpp, alternatives in p.variants:
+        alts = ", ".join(p.cpp[a] for a in alternatives)
+        h.append(f"static_assert(std::is_same_v<{cpp}, std::variant<{alts}>>);\n")
+
+    # Methods are numbered across the file, so a message names its method
+    # whichever interface it's on.
+    number = 1
+    for iface, methods in p.interfaces:
+        numbered = []
+        for m in methods:
+            numbered.append((number,) + m)
+            number += 1
+        interface_code(p, iface, numbered, h, c)
+
+    h.append("}  // namespace ipc")
+    c.append("}  // namespace ipc")
+    return "\n".join(h) + "\n", "\n".join(c) + "\n"
+
+
+def params_decl(p, fields):
+    return ", ".join(f"{cpp_type(t, p.cpp)} {n}" for t, n in fields)
+
+
+def reply_type(p, results):
+    return f"std::function<void({', '.join(cpp_type(t, p.cpp) for t, _ in results)})>"
+
+
+def sync_return(p, results):
+    if not results:
+        return "void"
+    if len(results) == 1:
+        return cpp_type(results[0][0], p.cpp)
+    return f"std::tuple<{', '.join(cpp_type(t, p.cpp) for t, _ in results)}>"
+
+
+def interface_code(p, iface, methods, h, c):
+    # The implementation's side.
+    h.append(f"class {iface} {{\npublic:\n    virtual ~{iface}() = default;")
+    for number, name, params, results, sync in methods:
+        args = params_decl(p, params)
+        if results is not None:
+            args += (", " if args else "") + f"{reply_type(p, results)} reply"
+        h.append(f"    virtual void {name}({args}) = 0;")
+    h.append("};\n")
+    h.append(f"// Hands the channel's calls to {iface}'s methods. A message that\n"
+             f"// doesn't decode is a bad message.\nvoid bind(Channel& channel, {iface}& impl);\n")
+    c.append(f"void bind(Channel& channel, {iface}& impl) {{")
+    c.append("    std::weak_ptr<Channel> weak = channel.weak_from_this();")
+    c.append("    channel.set_call_handler([&impl, weak](uint32_t method, [[maybe_unused]] uint32_t id, Reader& args) {")
+    c.append("        switch (method) {")
+    for number, name, params, results, sync in methods:
+        c.append(f"        case {number}: {{")
+        for t, n in params:
+            c.append(f"            {cpp_type(t, p.cpp)} {n};")
+            c.append(f"            ipc::read(args, {n});")
+        call_args = [n for _, n in params]
+        if results is not None:
+            lambda_params = ", ".join(f"{cpp_type(t, p.cpp)} {n}" for t, n in results)
+            body = "".join(f" ipc::write(w, {n});" for _, n in results)
+            call_args.append(f"[weak, id]({lambda_params}) {{ Writer w;{body} if (auto c = weak.lock()) c->reply(id, w); }}")
+        c.append("            if (args.left()) throw BadMessage(\"too long\");")
+        c.append(f"            impl.{name}({', '.join(f'std::move({a})' if not a.startswith('[') else a for a in call_args)});")
+        c.append("            return;")
+        c.append("        }")
+    c.append("        default:")
+    c.append("            throw BadMessage(\"no such method\");")
+    c.append("        }")
+    c.append("    });")
+    c.append("}\n")
+
+    # The caller's side.
+    h.append(f"// Calls a {iface} at the other end of a channel.\nclass {iface}Remote {{\npublic:\n"
+             f"    explicit {iface}Remote(std::shared_ptr<Channel> channel) : channel_(std::move(channel)) {{}}")
+    for number, name, params, results, sync in methods:
+        args = params_decl(p, [(t, n) for t, n in params])
+        args_const = ", ".join(f"const {cpp_type(t, p.cpp)}& {n}" for t, n in params)
+        write = "".join(f"\n    ipc::write(w, {n});" for _, n in params)
+        if sync:
+            ret = sync_return(p, results)
+            h.append(f"    {ret} {name}({args_const});")
+            c.append(f"{ret} {iface}Remote::{name}({args_const}) {{\n    Writer w;{write}")
+            c.append(f"    [[maybe_unused]] Reader r = channel_->call_sync({number}, w);")
+            for t, n in results:
+                c.append(f"    {cpp_type(t, p.cpp)} {n};\n    ipc::read(r, {n});")
+            if len(results) == 1:
+                c.append(f"    return {results[0][1]};")
+            elif results:
+                c.append(f"    return {{{', '.join(f'std::move({n})' for _, n in results)}}};")
+            c.append("}\n")
+        elif results is not None:
+            sig = args_const + (", " if args_const else "") + f"{reply_type(p, results)} on_reply"
+            h.append(f"    void {name}({sig});")
+            c.append(f"void {iface}Remote::{name}({sig}) {{\n    Writer w;{write}")
+            c.append(f"    channel_->call({number}, w, [on_reply = std::move(on_reply)](Reader& r) {{")
+            for t, n in results:
+                c.append(f"        {cpp_type(t, p.cpp)} {n};\n        ipc::read(r, {n});")
+            c.append(f"        on_reply({', '.join(f'std::move({n})' for _, n in results)});")
+            c.append("    });\n}\n")
+        else:
+            h.append(f"    void {name}({args_const});")
+            c.append(f"void {iface}Remote::{name}({args_const}) {{\n    Writer w;{write}")
+            c.append(f"    channel_->call({number}, w);\n}}\n")
+    h.append("\nprivate:\n    std::shared_ptr<Channel> channel_;\n};\n")
+
+
+def main():
+    with open(sys.argv[1], encoding="utf-8") as f:
+        p = Parser(f.read())
+    p.parse()
+    header, source = generate(p)
+    os.makedirs("build/ipc", exist_ok=True)
+    for path, text in (("build/ipc/page.h", header), ("build/ipc/page.cpp", source)):
+        # Left alone when unchanged, so nothing rebuilds needlessly.
+        if os.path.exists(path):
+            with open(path, encoding="utf-8") as f:
+                if f.read() == text:
+                    continue
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+
+
+main()

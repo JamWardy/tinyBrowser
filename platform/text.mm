@@ -14,6 +14,7 @@ namespace platform {
 namespace {
 
 struct LoadedFont {
+    FontRequest request;
     CTFontRef font;
     FontMetrics metrics;
     std::unordered_map<std::u32string, double> widths;  // layout measures the same words often
@@ -100,13 +101,15 @@ paint::FontId font_for(const std::vector<css::FontFamily>& families, double size
                         CTFontGetLeading(font),   CTFontGetXHeight(font),
                         // CoreText's y goes up, so this is negative.
                         -CTFontGetUnderlinePosition(font), CTFontGetUnderlineThickness(font)};
-    fonts().push_back({font, metrics, {}});
+    fonts().push_back({{families, size, weight, italic}, font, metrics, {}});
     paint::FontId id = static_cast<paint::FontId>(fonts().size() - 1);
     cache[key] = id;
     return id;
 }
 
 const FontMetrics& font_metrics(paint::FontId id) { return fonts()[id].metrics; }
+
+const FontRequest& font_request(paint::FontId id) { return fonts()[id].request; }
 
 CTLineRef make_line(std::u32string_view text, paint::FontId font, CGColorRef colour) {
     CFStringRef string = cf_string(text);

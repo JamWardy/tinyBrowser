@@ -1,0 +1,378 @@
+#include "browser/browser.h"
+
+#include <mach-o/dyld.h>
+#include <signal.h>
+#include <spawn.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#include <climits>
+#include <cstdio>
+#include <map>
+#include <memory>
+#include <variant>
+
+#include "browser/network.h"
+#include "browser/site.h"
+#include "build/ipc/page.h"
+#include "platform/platform.h"
+#include "storage/storage.h"
+#include "util/utf8.h"
+
+extern char** environ;
+
+namespace browser {
+
+namespace {
+
+// A renderer process, locked to a site from its start, or to none for
+// error pages.
+struct RendererProcess {
+    pid_t pid;
+    std::optional<std::string> site;
+    std::shared_ptr<ipc::Channel> channel;
+    ipc::RendererRemote remote;
+    // Its font ids, and the browser's for each.
+    std::map<paint::FontId, paint::FontId> fonts;
+};
+
+// Starts this binary again as a renderer, with the other end of a socket
+// as its fd 3. Null if it can't.
+std::unique_ptr<RendererProcess> launch(std::optional<std::string> site, bool print_bytecode) {
+    char path[PATH_MAX];
+    uint32_t size = sizeof path;
+    if (_NSGetExecutablePath(path, &size) != 0) return nullptr;
+    int fds[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, fds) != 0) return nullptr;
+    posix_spawn_file_actions_t actions;
+    posix_spawn_file_actions_init(&actions);
+    // Only what's named here reaches the renderer: the terminal, and its
+    // socket.
+    for (int fd : {0, 1, 2}) posix_spawn_file_actions_addinherit_np(&actions, fd);
+    posix_spawn_file_actions_adddup2(&actions, fds[1], 3);
+    posix_spawnattr_t attributes;
+    posix_spawnattr_init(&attributes);
+    posix_spawnattr_setflags(&attributes, POSIX_SPAWN_CLOEXEC_DEFAULT);
+    std::vector<char*> argv{path, const_cast<char*>("--type=renderer")};
+    if (print_bytecode) argv.push_back(const_cast<char*>("--print-bytecode"));
+    argv.push_back(nullptr);
+    pid_t pid;
+    int failed = posix_spawn(&pid, path, &actions, &attributes, argv.data(), environ);
+    posix_spawn_file_actions_destroy(&actions);
+    posix_spawnattr_destroy(&attributes);
+    close(fds[1]);
+    if (failed) {
+        close(fds[0]);
+        return nullptr;
+    }
+    auto channel = ipc::Channel::open(fds[0]);
+    return std::unique_ptr<RendererProcess>(new RendererProcess{pid, std::move(site), channel, ipc::RendererRemote(channel), {}});
+}
+
+class Browser : public platform::Page, public ipc::RendererHost {
+public:
+    explicit Browser(bool print_bytecode) : print_bytecode_(print_bytecode) {}
+
+    void open(net::Request request) { navigate(std::move(request), NewEntry{false}); }
+
+    // ---- platform::Page: the window ----
+
+    void layout(double width, double height) override {
+        if (width == width_ && height == height_) return;
+        width_ = width;
+        height_ = height;
+        if (renderer_) renderer_->remote.Resize(width, height);
+    }
+    double height() const override { return page_height_; }
+    const paint::DisplayList& display_list() const override { return frame_; }
+
+    void mouse_down(double x, double y, int clicks, bool shift) override {
+        if (renderer_) renderer_->remote.MouseDown(x, y, clicks, shift);
+    }
+    void mouse_dragged(double x, double y) override {
+        if (renderer_) renderer_->remote.MouseDragged(x, y);
+    }
+    void mouse_up(double x, double y) override {
+        if (renderer_) renderer_->remote.MouseUp(x, y);
+    }
+    void mouse_moved(double x, double y) override {
+        if (renderer_) renderer_->remote.MouseMoved(x, y);
+    }
+    void wheel(double x, double y, double dy, std::function<void()> scroll_window) override {
+        if (!renderer_) return scroll_window();
+        renderer_->remote.Wheel(x, y, dy, [scroll_window](bool handled) {
+            if (!handled) scroll_window();
+        });
+    }
+    void key_event(bool down, const Key& key, std::function<void()> type) override {
+        if (!renderer_) return;
+        renderer_->remote.KeyEvent(down, key, [type](bool go) {
+            if (go && type) type();
+        });
+    }
+    void insert_text(const std::u32string& text) override {
+        if (renderer_) renderer_->remote.InsertText(text);
+    }
+    void command(const std::string& name) override {
+        if (renderer_) renderer_->remote.Command(name);
+    }
+    void scrolled(double y) override {
+        if (renderer_) renderer_->remote.Scrolled(y);
+    }
+
+    void back() override { traverse(static_cast<long>(index_) - 1); }
+
+    // The current entry again, as a new document, in a new renderer if
+    // the last one crashed.
+    void reload() override {
+        if (entries_.empty()) return;
+        if (!confirm_resubmission(entries_[index_].request)) return;
+        navigate(entries_[index_].request, ExistingEntry{index_});
+    }
+
+    // ---- ipc::RendererHost: what the renderer asks for ----
+
+    void Frame(std::vector<paint::Command> list, std::vector<ipc::Font> fonts, double height, bool new_document) override {
+        for (const ipc::Font& f : fonts)
+            renderer_->fonts[f.id] =
+                platform::font_for(f.request.families, f.request.size, f.request.weight, f.request.italic);
+        for (paint::Command& command : list)
+            if (auto* text = std::get_if<paint::DrawText>(&command)) {
+                auto it = renderer_->fonts.find(text->font);
+                if (it == renderer_->fonts.end()) throw ipc::BadMessage("a font it never sent");
+                text->font = it->second;
+            }
+        frame_ = std::move(list);
+        page_height_ = height;
+        if (new_document) platform::page_changed();
+        else platform::page_updated();
+    }
+
+    void SetTitle(std::string title) override { platform::set_title(title); }
+    void ScrollTo(double y) override { platform::scroll_to(y); }
+    void ScrollIntoView(double top, double bottom) override { platform::scroll_into_view(top, bottom); }
+
+    void Navigate(net::Request request, bool replace) override {
+        check_origin(request.origin, true);
+        navigate(std::move(request), NewEntry{replace});
+    }
+
+    void AddHistoryEntry(net::Url url, bool replace, std::function<void(int)> reply) override {
+        if (!renderer_->site || site_for(url) != *renderer_->site) throw ipc::BadMessage("another site's URL");
+        net::Request request;
+        request.url = url;
+        if (replace) {
+            entries_[index_].request = request;
+        } else {
+            entries_.resize(index_ + 1);
+            entries_.push_back({request, document_id_, next_state_++});
+            index_ = entries_.size() - 1;
+        }
+        reply(entries_[index_].state_id);
+    }
+
+    void HistoryGo(int delta) override { traverse(static_cast<long>(index_) + delta); }
+    void HistoryLength(std::function<void(int)> reply) override { reply(static_cast<int>(entries_.size())); }
+
+    void Fetch(net::Request request, std::function<void(std::optional<net::Response>, std::string, bool)> reply) override {
+        check_origin(request.origin, false);
+        browser::fetch(std::move(request), [reply](FetchResult result) {
+            reply(std::move(result.response), std::move(result.error), result.cors);
+        });
+    }
+
+    void RunModalAlertDialog(std::string message, std::function<void()> reply) override {
+        platform::alert(dialog_title(), message);
+        reply();
+    }
+    void RunModalConfirmDialog(std::string message, std::function<void(bool)> reply) override {
+        reply(platform::confirm(dialog_title(), message, "OK"));
+    }
+
+    void ClipboardText(std::function<void(std::u32string)> reply) override { reply(platform::clipboard_text()); }
+    void SetClipboardText(std::u32string text) override { platform::set_clipboard_text(text); }
+
+    void StorageGetAll(bool local, std::string origin, std::function<void(std::vector<ipc::StorageItem>)> reply) override {
+        storage::Area& a = area(local, origin);
+        std::vector<ipc::StorageItem> items;
+        for (const std::u16string& key : a.keys()) items.push_back({key, *a.get(key)});
+        reply(std::move(items));
+    }
+    // A renderer that went over the quota would have refused it already;
+    // the area refuses it again here.
+    void StoragePut(bool local, std::string origin, std::u16string key, std::u16string value) override {
+        area(local, origin).set(key, value);
+    }
+    void StorageDelete(bool local, std::string origin, std::u16string key) override { area(local, origin).remove(key); }
+    void StorageClear(bool local, std::string origin) override { area(local, origin).clear(); }
+
+private:
+    struct Entry {
+        net::Request request;
+        int document_id;  // entries made by pushState share their document's
+        int state_id;     // the key to its state in the page's saved_states
+    };
+    // What a navigation does to history once it commits: a new entry, or
+    // one already there, gone back or forward to or reloaded.
+    struct NewEntry {
+        bool replace;
+    };
+    struct ExistingEntry {
+        size_t index;
+    };
+    using HistoryChange = std::variant<NewEntry, ExistingEntry>;
+
+    // ---- Navigation ----
+
+    // Fetches the page on the network thread; the latest navigation wins.
+    void navigate(net::Request request, HistoryChange change) {
+        int id = ++navigation_;
+        browser::fetch(request, [this, id, request, change](FetchResult result) {
+            if (id == navigation_) commit(request, change, std::move(result));
+        });
+    }
+
+    // The reply's entry, its renderer, and the document sent to it.
+    void commit(const net::Request& request, const HistoryChange& change, FetchResult result) {
+        if (auto* existing = std::get_if<ExistingEntry>(&change)) {
+            index_ = existing->index;
+        } else {
+            Entry entry{request, next_document_++, next_state_++};
+            if (std::get<NewEntry>(change).replace && !entries_.empty()) {
+                entries_[index_] = entry;
+            } else {
+                if (!entries_.empty()) entries_.resize(index_ + 1);
+                entries_.push_back(entry);
+                index_ = entries_.size() - 1;
+            }
+        }
+        document_id_ = entries_[index_].document_id;
+        std::optional<std::string> site;
+        if (result.response) site = site_for(result.response->url);
+        if (!renderer_ || renderer_->site != site) switch_renderer(site);
+        if (!renderer_) return;
+        if (result.response) {
+            origin_ = net::serialise_origin(result.response->url);
+            renderer_->remote.CommitNavigation(result.response->url, result.response->header("Content-Type").value_or(""),
+                                               result.response->body);
+        } else {
+            origin_ = net::serialise_origin(request.url);
+            renderer_->remote.CommitFailedNavigation(request.url, result.error);
+        }
+    }
+
+    // Going back or forward: within the document, the renderer moves to
+    // the entry; otherwise it's a navigation.
+    void traverse(long target) {
+        if (target < 0 || target >= static_cast<long>(entries_.size())) return;
+        const Entry& entry = entries_[target];
+        if (entry.document_id == document_id_ && renderer_ && !crashed_) {
+            index_ = target;
+            renderer_->remote.TraverseSameDocument(entry.request.url, entry.state_id);
+            return;
+        }
+        if (!confirm_resubmission(entry.request)) return;
+        navigate(entry.request, ExistingEntry{static_cast<size_t>(target)});
+    }
+
+    static bool confirm_resubmission(const net::Request& request) {
+        return request.method != "POST" ||
+               platform::confirm("Confirm Form Resubmission",
+                                 "The page you're going back to used information you entered. Going back to it will "
+                                 "send that information again.",
+                                 "Continue");
+    }
+
+    // ---- Renderers ----
+
+    // A new renderer locked to the site; the old one exits when its
+    // channel closes.
+    void switch_renderer(std::optional<std::string> site) {
+        if (renderer_) {
+            renderer_->channel->set_closed_handler(nullptr);
+            renderer_->channel->close();
+        }
+        renderer_ = launch(site, print_bytecode_);
+        crashed_ = false;
+        if (!renderer_) {
+            show_crash_page();
+            return;
+        }
+        renderer_->channel->set_closed_handler([this, pid = renderer_->pid](bool bad_message) {
+            if (bad_message) {
+                std::fprintf(stderr, "tinybrowser: a renderer sent a bad message, so it was ended\n");
+                kill(pid, SIGKILL);
+            }
+            show_crash_page();
+        });
+        ipc::bind(*renderer_->channel, *this);
+        renderer_->remote.Resize(width_, height_);
+    }
+
+    // A renderer's request must be from its own site. A navigation may
+    // also come from a page with no origin of its own ("null").
+    void check_origin(const std::optional<std::string>& origin, bool navigation) {
+        if (!origin) throw ipc::BadMessage("a request with no origin");
+        if (navigation && *origin == "null") return;
+        auto url = net::parse_url(util::utf8_decode(*origin));
+        if (!url || !renderer_->site || site_for(*url) != *renderer_->site) throw ipc::BadMessage("another site's request");
+    }
+
+    storage::Area& area(bool local, const std::string& origin) {
+        auto url = net::parse_url(util::utf8_decode(origin));
+        if (!url || net::serialise_origin(*url) != origin || !renderer_->site || site_for(*url) != *renderer_->site)
+            throw ipc::BadMessage("another site's storage");
+        if (local) return storage::local_storage(origin);
+        return session_storage_.try_emplace(origin).first->second;
+    }
+
+    // As Chrome titles a page's dialogs: "localhost:8080 says".
+    std::string dialog_title() const {
+        size_t scheme = origin_.find("://");
+        if (origin_ == "null" || scheme == std::string::npos) return "This page says";
+        return origin_.substr(scheme + 3) + " says";
+    }
+
+    // Drawn by the browser itself, as there's no renderer to draw it.
+    void show_crash_page() {
+        crashed_ = true;
+        // The channel's own handler is running; the process goes after it.
+        auto* dead = renderer_.release();
+        dispatch_async(dispatch_get_main_queue(), ^{
+          delete dead;
+        });
+        paint::FontId title = platform::font_for({{U"system-ui", true}}, 24, 700, false);
+        paint::FontId text = platform::font_for({{U"system-ui", true}}, 14, 400, false);
+        css::Rgba grey{0x5F, 0x63, 0x68, 1};
+        frame_ = {paint::DrawText{48, 96, U"This page crashed", title, css::Rgba{0x20, 0x21, 0x24, 1}},
+                  paint::DrawText{48, 128, U"Reload with ⌘R.", text, grey}};
+        page_height_ = 0;
+        platform::page_changed();
+    }
+
+    bool print_bytecode_;
+    std::unique_ptr<RendererProcess> renderer_;
+    bool crashed_ = false;
+    std::vector<Entry> entries_;
+    size_t index_ = 0;
+    int document_id_ = 0, next_document_ = 1, next_state_ = 1;
+    int navigation_ = 0;  // the latest navigation asked for
+    std::string origin_;  // the current document's
+    paint::DisplayList frame_;
+    double page_height_ = 0;
+    double width_ = 0, height_ = 0;
+    // The window's sessionStorage areas, by origin, kept while it's open.
+    std::map<std::string, storage::Area> session_storage_;
+};
+
+}  // namespace
+
+void run(net::Request request, bool print_bytecode) {
+    // Renderers that exit are reaped at once.
+    signal(SIGCHLD, SIG_IGN);
+    static Browser browser(print_bytecode);
+    browser.open(std::move(request));
+    platform::run(browser);
+}
+
+}  // namespace browser

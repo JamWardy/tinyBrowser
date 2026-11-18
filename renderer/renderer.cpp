@@ -1,0 +1,1281 @@
+// The renderer process: the page, its scripts, style, layout and paint,
+// talking to the browser process through RendererHost.
+
+#include <algorithm>
+#include <climits>
+#include <cmath>
+#include <cstdio>
+#include <functional>
+#include <set>
+
+#include "renderer/renderer.h"
+
+#include <sandbox.h>
+#include <unistd.h>
+
+#include "bindings/page.h"
+#include "build/bindings/impl.h"
+#include "build/ipc/page.h"
+#include "css/cascade.h"
+#include "editing/editor.h"
+#include "forms/elements.h"
+#include "forms/submit.h"
+#include "forms/validation.h"
+#include "html/input.h"
+#include "html/tree_builder.h"
+#include "layout/layout.h"
+#include "net/fetch.h"
+#include "net/http.h"
+#include "net/url.h"
+#include "paint/paint.h"
+#include "platform/platform.h"
+#include "storage/storage.h"
+#include "util/utf8.h"
+
+namespace {
+
+// The flat tree's parent: a shadow root's is its host.
+dom::Element* flat_parent(const dom::Node& node) {
+    dom::Node* parent = node.parent();
+    if (!parent) return nullptr;
+    if (parent->type() == dom::Node::Type::ShadowRoot) return static_cast<dom::ShadowRoot*>(parent)->host();
+    return parent->as_element();
+}
+
+// The element a hit node is or is in.
+dom::Element* element_of(const dom::Node* node) {
+    if (!node) return nullptr;
+    if (auto* e = const_cast<dom::Node*>(node)->as_element()) return e;
+    return flat_parent(*node);
+}
+
+forms::TextControl* as_text_control(dom::Element* e) {
+    if (auto* input = dynamic_cast<forms::InputElement*>(e)) return input->is_text_field() ? input : nullptr;
+    return dynamic_cast<forms::TextAreaElement*>(e);
+}
+
+bool is_link(const dom::Element& e) { return (e.is_html(U"a") || e.is_html(U"area")) && e.has_attribute(U"href"); }
+
+// Elements with activation behaviour, as the HTML spec gives them, and
+// select, which opens its drop-down.
+bool has_activation(const dom::Element& e) {
+    if (is_link(e) || e.is_html(U"label") || dynamic_cast<const forms::ButtonElement*>(&e) ||
+        dynamic_cast<const forms::SelectElement*>(&e))
+        return true;
+    auto* input = dynamic_cast<const forms::InputElement*>(&e);
+    return input && (input->is_button() || input->type() == forms::InputType::Checkbox ||
+                     input->type() == forms::InputType::Radio);
+}
+
+dom::Element* activation_target(dom::Element* e) {
+    for (; e; e = flat_parent(*e))
+        if (has_activation(*e)) return e;
+    return nullptr;
+}
+
+std::optional<long> tabindex(const dom::Element& e) {
+    auto v = e.attribute(U"tabindex");
+    if (!v) return std::nullopt;
+    size_t i = 0;
+    while (i < v->size() && ((*v)[i] == ' ' || (*v)[i] == '\t' || (*v)[i] == '\n')) i++;
+    bool negative = i < v->size() && (*v)[i] == '-';
+    if (negative || (i < v->size() && (*v)[i] == '+')) i++;
+    if (i == v->size() || (*v)[i] < '0' || (*v)[i] > '9') return std::nullopt;
+    long n = 0;
+    while (i < v->size() && (*v)[i] >= '0' && (*v)[i] <= '9' && n < 1'000'000) n = n * 10 + ((*v)[i++] - '0');
+    return negative ? -n : n;
+}
+
+void each_element(dom::Node& root, const std::function<void(dom::Element&)>& visit) {
+    for (dom::Node* child : root.children()) {
+        if (dom::Element* e = child->as_element()) visit(*e);
+        each_element(*child, visit);
+    }
+}
+
+// An element in a shadow tree, as it's seen from outside: its host.
+dom::Element* outside_shadow(dom::Element* e) {
+    while (e) {
+        dom::Node* root = e;
+        while (root->parent()) root = root->parent();
+        if (root->type() != dom::Node::Type::ShadowRoot) return e;
+        e = static_cast<dom::ShadowRoot*>(root)->host();
+    }
+    return nullptr;
+}
+
+dom::Element* common_ancestor(dom::Element* a, dom::Element* b) {
+    std::set<dom::Node*> ancestors;
+    for (dom::Node* n = a; n; n = n->parent()) ancestors.insert(n);
+    for (dom::Node* n = b; n; n = n->parent())
+        if (ancestors.count(n)) return n->as_element();
+    return nullptr;
+}
+
+bool disabled(const dom::Element& e) { return forms::can_be_disabled(e) && forms::is_disabled(e); }
+
+std::u16string u16(const std::u32string& s) { return bindings::from_dom(s); }
+
+const css::Rgba kHighlight{0xB4, 0xD7, 0xFF, 1};
+const css::Rgba kGrey{0x76, 0x76, 0x76, 1};
+
+// One window's page and its history.
+class Renderer : public ipc::Renderer, public bindings::BrowserHooks {
+public:
+    explicit Renderer(std::shared_ptr<ipc::Channel> channel) : host_(std::move(channel)) { blink(); }
+
+    // ---- Loading, as the browser commits each navigation ----
+
+    void CommitNavigation(net::Url url, std::string content_type, std::string body) override {
+        load(url, html::input_stream(content_type, body));
+    }
+
+    void CommitFailedNavigation(net::Url url, std::string message) override { load(url, error_page(message)); }
+
+    // Back or forward within the document: its URL and state, with
+    // popstate and hashchange.
+    void TraverseSameDocument(net::Url url, int state_id) override {
+        if (!doc()) return;
+        net::Url old = doc()->url();
+        doc()->set_url(url);
+        auto saved = page_->saved_states.find(state_id);
+        page_->state = saved == page_->saved_states.end() ? js::Value::null() : saved->second;
+        bindings::Event* pop = new_event(bindings::kInfo_PopStateEvent, u"popstate", false, false);
+        pop->state = page_->state;
+        bindings::dispatch(*pop, page_->window);
+        if (old.serialise(true) == url.serialise(true) && old.fragment != url.fragment) {
+            bindings::Event* hash = new_event(bindings::kInfo_HashChangeEvent, u"hashchange", false, false);
+            hash->old_url = bindings::from_dom(util::utf8_decode(old.serialise()));
+            hash->new_url = bindings::from_dom(util::utf8_decode(url.serialise()));
+            bindings::dispatch(*hash, page_->window);
+        }
+        end_task();
+    }
+
+    // ---- The window ----
+
+    void Resize(double width, double height) override {
+        if (width == width_ && height == height_) return;
+        width_ = width;
+        height_ = height;
+        send_frame(false);
+    }
+
+    void Scrolled(double y) override { scroll_y_ = y; }
+
+private:
+    // Styles are computed again for each layout, as vw and vh depend on
+    // the window's size, and the page's state may have changed.
+    void layout() {
+        boxes_.reset();
+        display_list_.clear();
+        if (!doc()) return;
+        build();
+        if (keep_caret_in_view()) build();
+        std::u32string title = doc()->title();
+        std::string shown = title.empty() ? doc()->url().serialise() : util::utf8_encode(title);
+        if (shown != title_) host_.SetTitle(title_ = shown);
+        paint();
+    }
+
+    double height() const { return boxes_ ? boxes_->y + boxes_->height + boxes_->margin[css::kBottom] : 0; }
+
+    // The display list to the browser, with each font it hasn't had.
+    void send_display_list(bool new_document) {
+        std::vector<ipc::Font> fonts;
+        for (const paint::Command& command : display_list_)
+            if (auto* text = std::get_if<paint::DrawText>(&command); text && sent_fonts_.insert(text->font).second)
+                fonts.push_back({text->font, platform::font_request(text->font)});
+        host_.Frame(display_list_, fonts, height(), new_document);
+    }
+
+    // Lays out, paints and sends the page.
+    void send_frame(bool new_document) {
+        layout();
+        send_display_list(new_document);
+    }
+
+public:
+
+    // ---- The mouse ----
+
+    // mousedown, and unless it's cancelled, focus and the caret.
+    void MouseDown(double x, double y, int clicks, bool shift) override {
+        if (!boxes_) return;
+        if (popup_) {
+            if (auto row = popup_row_at(x, y)) choose(*row);
+            popup_.reset();
+            end_task();
+            changed();
+            return;
+        }
+        bubble_.reset();
+        shift_ = shift;
+        clicks_ = clicks;
+        dom::Element* hit = element_of(layout::node_at(*boxes_, x, y));
+        down_target_ = outside_shadow(hit);
+        if (down_target_ && !fire_mouse(u"mousedown", *down_target_, x, y, clicks, 1)) {
+            end_task();
+            return;
+        }
+        // Focus goes to the nearest focusable element, or away.
+        dom::Element* target = hit;
+        while (target && !focusable(*target)) target = flat_parent(*target);
+        move_focus(target, false);
+
+        if (forms::TextControl* control = as_text_control(target); control && doc()->focused() == control) {
+            if (const layout::BlockBox* editor = editor_box(*control)) {
+                size_t offset = layout::offset_at(*editor, x, y);
+                if (clicks == 2)
+                    editing::select_word(*control, offset);
+                else if (clicks >= 3)
+                    control->selection = {0, control->text().size()};
+                else if (shift)
+                    control->selection.focus = offset;
+                else
+                    control->selection = {offset, offset};
+                selecting_ = clicks == 1 ? control : nullptr;
+            }
+        }
+        end_task();
+        changed();
+    }
+
+    void MouseDragged(double x, double y) override {
+        if (!selecting_ || !boxes_) return;
+        if (const layout::BlockBox* editor = editor_box(*selecting_)) {
+            selecting_->selection.focus = layout::offset_at(*editor, x, y);
+            changed();
+        }
+    }
+
+    // mouseup, then click at what the press and release share.
+    void MouseUp(double x, double y) override {
+        selecting_ = nullptr;
+        dom::Element* down = down_target_;
+        down_target_ = nullptr;
+        if (!boxes_) return;
+        dom::Element* up = outside_shadow(element_of(layout::node_at(*boxes_, x, y)));
+        if (!up) return;
+        fire_mouse(u"mouseup", *up, x, y, clicks_, 0);
+        if (down && down->is_connected() && up->is_connected())
+            if (dom::Element* target = common_ancestor(down, up)) fire_click(*target, x, y, clicks_, true);
+        end_task();
+    }
+
+    void MouseMoved(double x, double y) override {
+        if (!popup_) return;
+        auto row = popup_row_at(x, y);
+        if (row && *row != popup_->highlighted) {
+            popup_->highlighted = *row;
+            changed();
+        }
+    }
+
+    // The wheel scrolls a textarea under the pointer, until it reaches
+    // an end.
+    void Wheel(double x, double y, double dy, std::function<void(bool)> reply) override {
+        if (!boxes_ || popup_) return reply(false);
+        for (dom::Element* e = element_of(layout::node_at(*boxes_, x, y)); e; e = flat_parent(*e)) {
+            auto* textarea = dynamic_cast<forms::TextAreaElement*>(e);
+            if (!textarea) continue;
+            double before = textarea->scroll_y;
+            textarea->scroll_y = std::clamp(before - dy, 0.0, max_scroll_y(*textarea));
+            if (textarea->scroll_y == before) return reply(false);
+            changed();
+            return reply(true);
+        }
+        reply(false);
+    }
+
+    // ---- Typing ----
+
+    // keydown or keyup at the focused element, or the body.
+    void KeyEvent(bool down, platform::Page::Key key, std::function<void(bool)> reply) override {
+        if (!doc() || popup_) return reply(true);
+        dom::Element* target = doc()->focused();
+        if (!target) target = body();
+        if (!target) return reply(true);
+        bindings::Event* e = new_event(bindings::kInfo_KeyboardEvent, down ? u"keydown" : u"keyup", true, true);
+        e->key = key.key;
+        e->code = key.code;
+        e->shift = key.shift;
+        e->ctrl = key.control;
+        e->alt = key.alt;
+        e->meta = key.meta;
+        e->repeat = key.repeat;
+        bool go = bindings::dispatch(*e, *target);
+        end_task();
+        reply(go);
+    }
+
+    void InsertText(std::u32string text) override {
+        if (!doc() || popup_) return;
+        bubble_.reset();
+        dom::Element* focused = doc()->focused();
+        if (forms::TextControl* control = as_text_control(focused)) {
+            edit(*control, u"insertText", u16(text), [&] { editing::insert_text(*control, text); });
+        } else if (text == U" " && focused) {
+            // Space activates a button, checkbox or radio, and opens a
+            // select.
+            if (auto* select = dynamic_cast<forms::SelectElement*>(focused)) open_popup(*select);
+            else if (has_activation(*focused) && !is_link(*focused) && !focused->is_html(U"label"))
+                fire_click(*focused, 0, 0, 0, true);
+        }
+        end_task();
+        changed();
+    }
+
+    void Command(std::string name) override {
+        if (!doc()) return;
+        bubble_.reset();
+        run_command(name);
+        end_task();
+        changed();
+    }
+
+private:
+    // Every half second, while a text control has focus, the caret
+    // blinks.
+    void blink() {
+        platform::schedule(0.5, [this] {
+            blink();
+            if (!doc() || !as_text_control(doc()->focused()) || !boxes_) return;
+            caret_on_ = !caret_on_;
+            repaint();
+        });
+    }
+
+public:
+
+    // ---- bindings::BrowserHooks ----
+
+    // A navigation starts once the task asking for it is done; a later
+    // one in the same task wins.
+    void navigate(net::Request request, bool replace) override {
+        int id = ++navigation_;
+        later([this, id, request, replace] {
+            if (id == navigation_) host_.Navigate(request, replace);
+        });
+    }
+
+    void add_history_entry(const net::Url& url, bool replace) override {
+        page_->saved_states[host_.AddHistoryEntry(url, replace)] = page_->state;
+    }
+
+    void history_go(int delta) override { host_.HistoryGo(delta); }
+
+    size_t history_length() override { return static_cast<size_t>(host_.HistoryLength()); }
+
+    // Coalesced: one update for everything a task changed.
+    void rendering_needed() override {
+        sheets_dirty_ = true;
+        if (render_scheduled_) return;
+        render_scheduled_ = true;
+        platform::schedule(0, [this] {
+            render_scheduled_ = false;
+            changed();
+        });
+    }
+
+    double viewport_width() override { return width_; }
+    double viewport_height() override { return height_; }
+    double scroll_y() override { return scroll_y_; }
+    // Kept here at once, as the browser will clamp it, for scrollY to
+    // read before the browser's Scrolled comes back.
+    void scroll_to(double y) override {
+        send_frame(false);
+        scroll_y_ = std::clamp(y, 0.0, std::max(0.0, height() - height_));
+        host_.ScrollTo(scroll_y_);
+    }
+
+    void alert(const std::u16string& message) override {
+        page_->paused = true;
+        host_.RunModalAlertDialog(js::to_utf8(message));
+        page_->paused = false;
+    }
+
+    bool confirm(const std::u16string& message) override {
+        page_->paused = true;
+        bool ok = host_.RunModalConfirmDialog(js::to_utf8(message));
+        page_->paused = false;
+        return ok;
+    }
+
+    net::Response fetch(const net::Request& request) override {
+        auto [response, error, cors] = host_.Fetch(request);
+        if (response) return std::move(*response);
+        if (cors) throw net::CorsError(error);
+        throw net::NetworkError(error);
+    }
+
+    storage::Area& storage_area(bool local, const std::string& origin) override {
+        auto [it, added] = storage_.try_emplace({local, origin});
+        if (added)
+            for (const ipc::StorageItem& item : host_.StorageGetAll(local, origin)) it->second.set(item.key, item.value);
+        return it->second;
+    }
+    void storage_put(bool local, const std::string& origin, const std::u16string& key, const std::u16string& value) override {
+        host_.StoragePut(local, origin, key, value);
+    }
+    void storage_delete(bool local, const std::string& origin, const std::u16string& key) override {
+        host_.StorageDelete(local, origin, key);
+    }
+    void storage_clear(bool local, const std::string& origin) override { host_.StorageClear(local, origin); }
+
+    // The HTML spec's focusing steps: nothing if it can't be focused.
+    void focus(dom::Element* element) override {
+        if (element) {
+            build();
+            if (!focusable(*element)) return;
+        }
+        move_focus(element, false);
+        changed();
+    }
+
+    // click(): a synthetic click, not trusted, unless one is already in
+    // progress for this element.
+    void click(dom::Element& element) override {
+        if (clicking_.count(&element)) return;
+        clicking_.insert(&element);
+        fire_click(element, 0, 0, 0, false);
+        clicking_.erase(&element);
+    }
+
+    // The HTML spec's form submission algorithm (4.10.22.3), as far as
+    // the request it makes.
+    void submit_form(forms::FormElement& form, dom::Element* submitter, bool from_submit_method) override {
+        if (!form.is_connected()) return;
+        if (!from_submit_method) {
+            bool no_validate = form.has_attribute(U"novalidate") ||
+                               (submitter && forms::is_submit_button(*submitter) && submitter->has_attribute(U"formnovalidate"));
+            if (!no_validate && !interactively_validate(form)) return;
+            bindings::Event* e = new_event(bindings::kInfo_SubmitEvent, u"submit", true, true);
+            e->submitter = submitter;
+            if (!bindings::dispatch(*e, form)) return;
+        }
+        std::vector<forms::Entry> entries = bindings::form_entries(form, submitter);
+        if (auto request = forms::submission_request(form, submitter, std::move(entries))) navigate(*request, false);
+    }
+
+    void reset_form(forms::FormElement& form) override {
+        if (bindings::fire(u"reset", form, true, true)) forms::reset_form(form);
+        changed();
+    }
+
+    // Reporting the problem: focus, and the bubble under the control.
+    void report_validity(forms::Control& control) override {
+        move_focus(&control, true);
+        bubble_ = Bubble{&control, forms::validation_message(control)};
+        changed();
+        reveal(control);
+    }
+
+private:
+    // ---- Loading ----
+
+    dom::Document* doc() const { return page_ ? page_->document : nullptr; }
+
+    // Runs a task once the one running is done, and any dialog is gone.
+    void later(std::function<void()> task) {
+        platform::schedule(0, [this, task] {
+            if (page_ && page_->paused) later(task);
+            else task();
+        });
+    }
+
+    void load(const net::Url& url, std::u32string input) {
+        generation_++;
+        popup_.reset();
+        bubble_.reset();
+        down_target_ = nullptr;
+        selecting_ = nullptr;
+        change_base_.reset();
+        clicking_.clear();
+        boxes_.reset();
+        styles_.clear();
+        display_list_.clear();
+        // The page before its document: it unlinks the nodes' wrappers.
+        page_.reset();
+        document_.reset();
+        linked_sheets_.clear();
+        page_ = std::make_unique<bindings::Page>(*this);
+        document_ = page_->load(std::move(input), url);
+        sheets_dirty_ = true;
+        scroll_y_ = 0;
+        send_frame(true);
+        int generation = generation_;
+        later([this, generation] {
+            if (generation != generation_ || !doc()) return;
+            autofocus();
+            end_task();
+            changed();
+        });
+    }
+
+    // After a task the browser ran: microtasks, and nothing left
+    // pointing at what its scripts took out of the document.
+    void end_task() {
+        if (!page_) return;
+        page_->after_task();
+        if (dom::Element* f = doc()->focused(); f && !f->is_connected()) doc()->set_focus(nullptr, false);
+        if (popup_ && !popup_->select->is_connected()) popup_.reset();
+        if (bubble_ && !bubble_->control->is_connected()) bubble_.reset();
+        if (selecting_ && !selecting_->is_connected()) selecting_ = nullptr;
+        if (change_base_ && !change_base_->first->is_connected()) change_base_.reset();
+    }
+
+    dom::Element* body() const {
+        dom::Element* root = doc()->document_element();
+        if (!root) return nullptr;
+        for (dom::Node* child : root->children())
+            if (dom::Element* e = child->as_element(); e && e->is_html(U"body")) return e;
+        return root;
+    }
+
+    // ---- Events ----
+
+    bindings::Event* new_event(const bindings::InterfaceInfo& info, const char16_t* type, bool bubbles, bool cancelable) {
+        bindings::Event* e = bindings::make_event(&info, type, bubbles, cancelable);
+        e->trusted = true;
+        // UI events cross shadow boundaries; plain events such as change
+        // don't.
+        e->composed = &info != &bindings::kInfo_Event;
+        return e;
+    }
+
+    bool fire_mouse(const char16_t* type, dom::Element& target, double x, double y, int detail, int buttons,
+                    bindings::Activation* activation = nullptr, bool trusted = true) {
+        bindings::Event* e = new_event(bindings::kInfo_MouseEvent, type, true, true);
+        e->trusted = trusted;
+        e->detail = detail;
+        e->buttons = buttons;
+        e->shift = shift_;
+        e->page_x = x;
+        e->page_y = y;
+        e->client_x = e->screen_x = x;
+        e->client_y = e->screen_y = y - scroll_y_;
+        if (const layout::BlockBox* box = boxes_ ? layout::box_for(*boxes_, target) : nullptr) {
+            e->offset_x = x - box->x - box->border[css::kLeft];
+            e->offset_y = y - box->y - box->border[css::kTop];
+        }
+        return bindings::dispatch(*e, target, activation);
+    }
+
+    // A click, with the activation behaviour of what it activates run
+    // around its dispatch. A disabled control gets none.
+    void fire_click(dom::Element& target, double x, double y, int detail, bool trusted) {
+        dom::Element* activated = activation_target(&target);
+        if (disabled(target) || (activated && disabled(*activated))) return;
+        bindings::Activation activation = activation_for(activated);
+        fire_mouse(u"click", target, x, y, detail, 0, &activation, trusted);
+    }
+
+    // The HTML spec's activation behaviours, and their legacy pre- and
+    // canceled-activation steps for checkboxes and radios.
+    bindings::Activation activation_for(dom::Element* e) {
+        bindings::Activation a;
+        a.target = e;
+        if (!e) return a;
+        if (is_link(*e)) {
+            a.behaviour = [this](dom::Element& link) {
+                if (auto href = link.attribute(U"href"))
+                    if (auto url = net::parse_url(*href, &doc()->url())) {
+                        net::Request request;
+                        request.url = *url;
+                        request.origin = net::serialise_origin(doc()->url());
+                        navigate(request, false);
+                    }
+            };
+        } else if (auto* select = dynamic_cast<forms::SelectElement*>(e)) {
+            a.behaviour = [this, select](dom::Element&) {
+                move_focus(select, false);
+                open_popup(*select);
+            };
+        } else if (e->is_html(U"label")) {
+            a.behaviour = [this](dom::Element& label) {
+                dom::Element* control = forms::labeled_control(label);
+                if (!control) return;
+                if (focusable(*control)) move_focus(control, false);
+                click(*control);
+            };
+        } else if (auto* input = dynamic_cast<forms::InputElement*>(e)) {
+            auto type = input->type();
+            if (type == forms::InputType::Checkbox || type == forms::InputType::Radio) {
+                // What was checked before, to put back if it's cancelled.
+                auto before = std::make_shared<std::vector<std::pair<forms::InputElement*, bool>>>();
+                a.pre = [input, before](dom::Element&) {
+                    for (forms::InputElement* r : input->radio_group()) before->push_back({r, r->checked()});
+                    input->set_checked(input->type() == forms::InputType::Checkbox ? !input->checked() : true);
+                };
+                a.canceled = [before](dom::Element&) {
+                    for (auto [r, checked] : *before) r->set_checked(checked);
+                };
+                a.behaviour = [this, input, before](dom::Element&) {
+                    input->user_validity = true;
+                    bool was = false;
+                    for (auto [r, checked] : *before)
+                        if (r == input) was = checked;
+                    if (input->is_connected() && was != input->checked()) fire_input_and_change(*input);
+                };
+            } else if (type == forms::InputType::Submit || type == forms::InputType::Reset) {
+                a.behaviour = [this, input](dom::Element&) { submit_or_reset(input->form_owner(), input); };
+            }
+        } else if (auto* button = dynamic_cast<forms::ButtonElement*>(e)) {
+            a.behaviour = [this, button](dom::Element&) {
+                if (button->type() != forms::ButtonElement::Type::Button) submit_or_reset(button->form_owner(), button);
+            };
+        }
+        return a;
+    }
+
+    void submit_or_reset(forms::FormElement* form, dom::Element* button) {
+        if (!form) return;
+        if (forms::is_submit_button(*button)) submit_form(*form, button, false);
+        else reset_form(*form);
+    }
+
+    void fire_input_and_change(dom::Element& e) {
+        bindings::Event* input = new_event(bindings::kInfo_Event, u"input", true, false);
+        input->composed = true;
+        bindings::dispatch(*input, e);
+        bindings::fire(u"change", e, true);
+    }
+
+    // An edit to a text control: beforeinput, which can cancel it, the
+    // edit, and input if the text changed.
+    void edit(forms::TextControl& control, const char16_t* input_type, std::optional<std::u16string> data,
+              const std::function<void()>& change) {
+        bindings::Event* before = new_event(bindings::kInfo_InputEvent, u"beforeinput", true, true);
+        before->input_type = input_type;
+        before->data = data;
+        if (!bindings::dispatch(*before, control) || doc()->focused() != &control) return;
+        std::u32string old = control.text();
+        change();
+        if (control.text() == old) return;
+        bindings::Event* input = new_event(bindings::kInfo_InputEvent, u"input", true, false);
+        input->input_type = input_type;
+        input->data = data;
+        bindings::dispatch(*input, control);
+    }
+
+    // change, when a text control's value differs from when it was
+    // focused or last fired change.
+    void commit_change(dom::Element* element) {
+        if (!change_base_ || change_base_->first != element) return;
+        auto* control = as_text_control(element);
+        if (!control || control->value() == change_base_->second) return;
+        change_base_->second = control->value();
+        bindings::fire(u"change", *control, true);
+    }
+
+    // The page's style sheets in tree order: each <style>'s text, and
+    // each <link rel=stylesheet>, fetched once and waited for. One that
+    // fails to load is skipped.
+    std::vector<css::StyleSheet> load_style_sheets(const dom::Document& document) {
+        std::vector<css::StyleSheet> sheets;
+        std::vector<const dom::Node*> stack{&document};
+        while (!stack.empty()) {
+            const dom::Node* node = stack.back();
+            stack.pop_back();
+            for (auto it = node->children().rbegin(); it != node->children().rend(); ++it) stack.push_back(*it);
+            const dom::Element* e = node->as_element();
+            if (!e) continue;
+            if (e->is_html(U"style")) {
+                std::u32string text;
+                for (const dom::Node* child : e->children())
+                    if (child->type() == dom::Node::Type::Text) text += static_cast<const dom::Text*>(child)->data;
+                sheets.push_back(css::make_style_sheet(text, css::Origin::Author));
+            } else if (e->is_html(U"link") && has_token(e->attribute(U"rel").value_or(U""), U"stylesheet")) {
+                auto href = e->attribute(U"href");
+                auto url = href ? net::parse_url(*href, &document.url()) : std::nullopt;
+                if (!url) continue;
+                auto [cached, added] = linked_sheets_.try_emplace(url->serialise());
+                if (added) {
+                    // As HTML fetches a style sheet: no-cors, with credentials.
+                    net::Request request;
+                    request.url = *url;
+                    request.origin = net::serialise_origin(document.url());
+                    request.destination = net::Destination::Style;
+                    request.mode = net::Mode::NoCors;
+                    request.credentials = net::Credentials::Include;
+                    try {
+                        net::Response response = fetch(request);
+                        if (response.status >= 200 && response.status <= 299) {
+                            std::string_view body = response.body;
+                            if (body.starts_with("\xEF\xBB\xBF")) body.remove_prefix(3);
+                            cached->second = css::make_style_sheet(util::utf8_decode(body), css::Origin::Author);
+                        }
+                    } catch (const net::NetworkError&) {
+                    }
+                }
+                if (cached->second) sheets.push_back(*cached->second);
+            }
+        }
+        return sheets;
+    }
+
+    // Whether a space-separated attribute value has a token, ignoring
+    // ASCII case, as rel's are compared.
+    static bool has_token(const std::u32string& value, std::u32string_view token) {
+        size_t start = 0;
+        while (start < value.size()) {
+            size_t end = value.find_first_of(U" \t\n\f\r", start);
+            if (end == std::u32string::npos) end = value.size();
+            std::u32string_view word(value.data() + start, end - start);
+            if (word.size() == token.size() &&
+                std::equal(word.begin(), word.end(), token.begin(), [](char32_t a, char32_t b) {
+                    auto lower = [](char32_t c) { return c >= 'A' && c <= 'Z' ? c + 0x20 : c; };
+                    return lower(a) == lower(b);
+                }))
+                return true;
+            start = end + 1;
+        }
+        return false;
+    }
+
+    // As Chrome shows an error page in the tab, here the error is the page.
+    static std::u32string error_page(const std::string& message) {
+        std::u32string escaped;
+        for (char32_t c : util::utf8_decode(message)) {
+            if (c == '&')
+                escaped += U"&amp;";
+            else if (c == '<')
+                escaped += U"&lt;";
+            else
+                escaped += c;
+        }
+        return U"<!doctype html><title>Can't load the page</title><p>tinybrowser: " + escaped;
+    }
+
+    // ---- Style, layout and paint ----
+
+    void build() {
+        if (!doc()) return;
+        if (sheets_dirty_) {
+            style_sheets_ = load_style_sheets(*doc());
+            sheets_dirty_ = false;
+        }
+        styles_ = css::compute_styles(*doc(), style_sheets_, width_, height_);
+        boxes_ = layout::build_box_tree(*doc(), styles_);
+        if (boxes_) layout::layout_tree(*boxes_, width_, height_);
+    }
+
+    void paint() {
+        display_list_.clear();
+        if (!boxes_) return;
+        std::optional<paint::EditingPaint> editing;
+        if (forms::TextControl* control = as_text_control(doc()->focused()))
+            if (const layout::BlockBox* editor = editor_box(*control))
+                editing = paint::EditingPaint{editor, control->selection.start(), control->selection.end(), caret_on_};
+        display_list_ = paint::paint_tree(*boxes_, width_, height_, editing ? &*editing : nullptr);
+        paint_popup();
+        paint_bubble();
+    }
+
+    // The caret's blink: the same layout, painted again.
+    void repaint() {
+        paint();
+        send_display_list(false);
+    }
+
+    // After a change: lay out again, with the caret on.
+    void changed() {
+        caret_on_ = true;
+        send_frame(false);
+    }
+
+    const layout::BlockBox* editor_box(const forms::TextControl& control) const {
+        if (!boxes_ || !control.inner_editor()) return nullptr;
+        return layout::box_for(*boxes_, *control.inner_editor());
+    }
+
+    // The most a textarea's text can scroll: its height past the
+    // textarea's padding box.
+    double max_scroll_y(const forms::TextAreaElement& textarea) const {
+        const layout::BlockBox* editor = editor_box(textarea);
+        const layout::BlockBox* host = boxes_ ? layout::box_for(*boxes_, textarea) : nullptr;
+        if (!editor || !host) return 0;
+        double visible = host->height - host->border[css::kTop] - host->border[css::kBottom];
+        return std::max(0.0, editor->height + host->padding[css::kTop] + host->padding[css::kBottom] - visible);
+    }
+
+    // Scrolls the focused text control so its caret is in view: true if
+    // it scrolled.
+    bool keep_caret_in_view() {
+        forms::TextControl* control = as_text_control(doc()->focused());
+        if (!control) return false;
+        size_t length = control->text().size();
+        control->selection.anchor = std::min(control->selection.anchor, length);
+        control->selection.focus = std::min(control->selection.focus, length);
+        const layout::BlockBox* editor = editor_box(*control);
+        if (!editor) return false;
+        layout::CaretRect caret = layout::caret_rect(*editor, control->selection.focus);
+        double before_x = control->scroll_x, before_y = control->scroll_y;
+        if (control->single_line()) {
+            double left = editor->x, right = editor->x + editor->width;
+            if (caret.x < left) control->scroll_x -= left - caret.x;
+            else if (caret.x + 1 > right) control->scroll_x += caret.x + 1 - right;
+            // Never scrolled past the text's end.
+            double text_right = left;
+            for (const auto& line : editor->lines)
+                for (const auto& f : line.fragments) text_right = std::max(text_right, f.x + f.width);
+            double most = std::max(0.0, text_right + control->scroll_x + 1 - right);
+            control->scroll_x = std::clamp(control->scroll_x, 0.0, most);
+        } else if (const layout::BlockBox* host = layout::box_for(*boxes_, *control)) {
+            double top = host->y + host->border[css::kTop] + host->padding[css::kTop];
+            double bottom = host->y + host->height - host->border[css::kBottom] - host->padding[css::kBottom];
+            if (caret.y < top) control->scroll_y -= top - caret.y;
+            else if (caret.y + caret.height > bottom) control->scroll_y += caret.y + caret.height - bottom;
+            control->scroll_y =
+                std::clamp(control->scroll_y, 0.0, max_scroll_y(*static_cast<forms::TextAreaElement*>(control)));
+        }
+        return control->scroll_x != before_x || control->scroll_y != before_y;
+    }
+
+    // ---- Focus ----
+
+    // Shown: it and its flat-tree ancestors have a display.
+    bool rendered(const dom::Element& e) const {
+        for (const dom::Element* a = &e; a; a = flat_parent(*a)) {
+            auto it = styles_.find(a);
+            if (it == styles_.end() || it->second->display == css::Display::None) return false;
+        }
+        return true;
+    }
+
+    // The HTML spec's focusable areas, less what isn't shown or is
+    // disabled.
+    bool focusable(const dom::Element& e) const {
+        if (e.shadow_host()) return false;
+        bool kind = is_link(e) || dynamic_cast<const forms::ButtonElement*>(&e) ||
+                    dynamic_cast<const forms::SelectElement*>(&e) ||
+                    dynamic_cast<const forms::TextAreaElement*>(&e) || tabindex(e).has_value();
+        if (auto* input = dynamic_cast<const forms::InputElement*>(&e)) kind = input->type() != forms::InputType::Hidden;
+        if (!kind || !rendered(e)) return false;
+        return !(forms::can_be_disabled(e) && forms::is_disabled(e));
+    }
+
+    // The focus update steps: change and blur where it was, then focus
+    // where it goes; a blur listener that moves focus wins.
+    void move_focus(dom::Element* element, bool from_keyboard) {
+        dom::Element* old = doc()->focused();
+        caret_on_ = true;
+        if (old == element) return;
+        if (old) {
+            // Leaving a control after editing it is when its user validity
+            // starts to count.
+            if (auto* control = as_text_control(old); control && control->edited_by_user()) control->user_validity = true;
+            commit_change(old);
+            change_base_.reset();
+            doc()->set_focus(nullptr, false);
+            bindings::Event* blur = new_event(bindings::kInfo_FocusEvent, u"blur", false, false);
+            blur->related_target = element;
+            bindings::dispatch(*blur, *old);
+            bindings::Event* out = new_event(bindings::kInfo_FocusEvent, u"focusout", true, false);
+            out->related_target = element;
+            bindings::dispatch(*out, *old);
+            if (doc()->focused()) return;
+        }
+        if (!element || !element->is_connected()) return;
+        // :focus-visible: always for what takes typing, else only from
+        // the keyboard.
+        doc()->set_focus(element, from_keyboard || as_text_control(element));
+        if (auto* control = as_text_control(element)) change_base_ = {element, control->value()};
+        bindings::Event* focus = new_event(bindings::kInfo_FocusEvent, u"focus", false, false);
+        focus->related_target = old;
+        bindings::dispatch(*focus, *element);
+        bindings::Event* in = new_event(bindings::kInfo_FocusEvent, u"focusin", true, false);
+        in->related_target = old;
+        bindings::dispatch(*in, *element);
+    }
+
+    // The sequential focus navigation order: positive tabindexes first,
+    // by value, then 0 or none in tree order; negative ones are skipped.
+    void tab(bool backward) {
+        std::vector<std::pair<long, dom::Element*>> order;
+        each_element(*doc(), [&](dom::Element& e) {
+            if (!focusable(e)) return;
+            long index = tabindex(e).value_or(0);
+            if (index >= 0) order.push_back({index, &e});
+        });
+        std::stable_sort(order.begin(), order.end(), [](const auto& a, const auto& b) {
+            return (a.first == 0 ? LONG_MAX : a.first) < (b.first == 0 ? LONG_MAX : b.first);
+        });
+        if (order.empty()) return;
+        long current = -1;
+        for (size_t i = 0; i < order.size(); i++)
+            if (order[i].second == doc()->focused()) current = static_cast<long>(i);
+        long n = static_cast<long>(order.size());
+        long next = current < 0 ? (backward ? n - 1 : 0) : ((current + (backward ? -1 : 1)) % n + n) % n;
+        dom::Element* element = order[next].second;
+        move_focus(element, true);
+        if (doc()->focused() != element) return;
+        // Tabbing into a text control selects its text, as macOS fields do.
+        if (forms::TextControl* control = as_text_control(element))
+            control->selection = {0, control->text().size()};
+        reveal(*element);
+    }
+
+    void autofocus() {
+        dom::Element* found = nullptr;
+        each_element(*doc(), [&](dom::Element& e) {
+            if (!found && e.has_attribute(U"autofocus") && focusable(e)) found = &e;
+        });
+        if (found) move_focus(found, true);
+    }
+
+    void reveal(const dom::Element& element) {
+        send_frame(false);
+        if (!boxes_) return;
+        if (const layout::BlockBox* box = layout::box_for(*boxes_, element))
+            host_.ScrollIntoView(box->y - 8, box->y + box->height + 48);
+    }
+
+    // ---- Commands ----
+
+    void run_command(const std::string& name) {
+        if (popup_) {
+            popup_command(name);
+            return;
+        }
+        if (name == "insertTab:" || name == "insertBacktab:") {
+            tab(name == "insertBacktab:");
+            return;
+        }
+        if (name == "cancelOperation:") return;
+        dom::Element* focused = doc()->focused();
+        if (forms::TextControl* control = as_text_control(focused)) {
+            text_command(*control, name);
+            return;
+        }
+        if (auto* select = dynamic_cast<forms::SelectElement*>(focused)) {
+            if (name == "moveUp:" || name == "moveDown:") step_select(*select, name == "moveUp:" ? -1 : 1);
+            else if (name == "insertNewline:") open_popup(*select);
+            return;
+        }
+        // Enter clicks a button or follows a link.
+        if (name == "insertNewline:" && focused) {
+            auto* input = dynamic_cast<forms::InputElement*>(focused);
+            if (is_link(*focused) || dynamic_cast<forms::ButtonElement*>(focused) || (input && input->is_button()))
+                fire_click(*focused, 0, 0, 0, true);
+        }
+    }
+
+    // A form's interactive validation: invalid at each control that
+    // fails, and the first whose event isn't cancelled reported. False
+    // if any failed.
+    bool interactively_validate(forms::FormElement& form) {
+        std::vector<forms::Control*> invalid;
+        for (forms::Control* control : forms::listed_elements(form)) {
+            control->user_validity = true;
+            if (forms::is_candidate(*control) && !forms::validity(*control).valid()) invalid.push_back(control);
+        }
+        forms::Control* reported = nullptr;
+        for (forms::Control* control : invalid)
+            if (bindings::fire(u"invalid", *control, false, true) && !reported) reported = control;
+        if (reported && reported->is_connected()) report_validity(*reported);
+        return invalid.empty();
+    }
+
+    // Enter in a field: change, then a click on the form's default
+    // button, or with no submit button, submitting it if it has at most
+    // one field that blocks implicit submission.
+    void implicit_submit(forms::Control& field) {
+        commit_change(&field);
+        forms::FormElement* form = field.form_owner();
+        if (!form) return;
+        int blocking = 0;
+        for (forms::Control* control : forms::listed_elements(*form)) {
+            if (forms::is_submit_button(*control)) {
+                fire_click(*control, 0, 0, 0, true);
+                return;
+            }
+            if (auto* input = dynamic_cast<forms::InputElement*>(control); input && input->is_text_field()) blocking++;
+        }
+        if (blocking <= 1) submit_form(*form, nullptr, false);
+    }
+
+    // ---- Typing in a text control ----
+
+    // The input event's inputType for an editing command, as Blink's
+    // InputTypeFromCommandType gives it; null for one that doesn't edit.
+    static const char16_t* input_type_of(const std::string& name, bool range) {
+        if (name == "deleteBackward:" || name == "deleteBackwardByDecomposingPreviousCharacter:")
+            return u"deleteContentBackward";
+        if (name == "deleteForward:") return u"deleteContentForward";
+        if (name == "deleteWordBackward:") return range ? u"deleteContentBackward" : u"deleteWordBackward";
+        if (name == "deleteWordForward:") return range ? u"deleteContentForward" : u"deleteWordForward";
+        if (name == "deleteToBeginningOfLine:") return range ? u"deleteContentBackward" : u"deleteSoftLineBackward";
+        if (name == "deleteToEndOfLine:") return range ? u"deleteContentForward" : u"deleteSoftLineForward";
+        if (name == "deleteToBeginningOfParagraph:") return u"deleteHardLineBackward";
+        if (name == "deleteToEndOfParagraph:") return u"deleteHardLineForward";
+        if (name == "insertNewline:" || name == "insertLineBreak:" || name == "insertNewlineIgnoringFieldEditor:")
+            return u"insertLineBreak";
+        return nullptr;
+    }
+
+    void text_command(forms::TextControl& control, const std::string& name) {
+        auto* input = dynamic_cast<forms::InputElement*>(&control);
+        bool password = input && input->type() == forms::InputType::Password;
+        if (name == "copy:" || name == "cut:") {
+            if (password || control.selection.collapsed()) return;
+            host_.SetClipboardText(editing::selected_text(control));
+            if (name == "cut:") edit(control, u"deleteByCut", std::nullopt, [&] { editing::insert_text(control, U""); });
+        } else if (name == "paste:") {
+            std::u32string text = host_.ClipboardText();
+            edit(control, u"insertFromPaste", u16(text), [&] { editing::insert_text(control, text); });
+        } else if (control.single_line() && (name == "insertNewline:" || name == "insertLineBreak:")) {
+            implicit_submit(control);
+        } else {
+            editing::Geometry geometry{
+                [&](size_t offset, double& x, double& y, double& height) {
+                    const layout::BlockBox* editor = editor_box(control);
+                    layout::CaretRect r = editor ? layout::caret_rect(*editor, offset) : layout::CaretRect{0, 0, 0};
+                    x = r.x;
+                    y = r.y;
+                    height = r.height;
+                },
+                [&](double x, double y) -> size_t {
+                    const layout::BlockBox* editor = editor_box(control);
+                    return editor ? layout::offset_at(*editor, x, y) : 0;
+                }};
+            if (const char16_t* type = input_type_of(name, !control.selection.collapsed()))
+                edit(control, type, std::nullopt, [&] { editing::run_command(control, name, geometry); });
+            else
+                editing::run_command(control, name, geometry);
+        }
+    }
+
+    // ---- The select drop-down ----
+
+    struct PopupRow {
+        forms::OptionElement* option;  // null for an optgroup's label
+        std::u32string label;
+        bool disabled;
+        bool indented;
+    };
+    struct Popup {
+        forms::SelectElement* select;
+        std::vector<PopupRow> rows;
+        size_t highlighted = 0;
+        paint::Rect rect{};
+        double row_height = 0;
+    };
+
+    void open_popup(forms::SelectElement& select) {
+        Popup popup{&select, {}};
+        for (dom::Node* child : select.children()) {
+            if (auto* option = dynamic_cast<forms::OptionElement*>(child)) {
+                popup.rows.push_back({option, option->label(), option->disabled(), false});
+            } else if (dom::Element* group = child->as_element(); group && group->is_html(U"optgroup")) {
+                popup.rows.push_back({nullptr, group->attribute(U"label").value_or(U""), true, false});
+                for (dom::Node* grandchild : group->children())
+                    if (auto* option = dynamic_cast<forms::OptionElement*>(grandchild))
+                        popup.rows.push_back({option, option->label(), option->disabled(), true});
+            }
+        }
+        if (popup.rows.empty()) return;
+        for (size_t i = 0; i < popup.rows.size(); i++)
+            if (popup.rows[i].option && popup.rows[i].option == select.selected_option()) popup.highlighted = i;
+        popup_ = std::move(popup);
+    }
+
+    std::optional<size_t> popup_row_at(double x, double y) const {
+        const paint::Rect& r = popup_->rect;
+        if (x < r.x || x >= r.x + r.width || y < r.y || y >= r.y + r.height) return std::nullopt;
+        size_t row = static_cast<size_t>((y - r.y - 1) / popup_->row_height);
+        if (row >= popup_->rows.size() || !popup_->rows[row].option || popup_->rows[row].disabled) return std::nullopt;
+        return row;
+    }
+
+    void choose(size_t row) {
+        forms::SelectElement* select = popup_->select;
+        forms::OptionElement* before = select->selected_option();
+        select->select_by_user(popup_->rows[row].option);
+        select->user_validity = true;
+        if (select->selected_option() != before) fire_input_and_change(*select);
+    }
+
+    void popup_command(const std::string& name) {
+        if (name == "moveUp:" || name == "moveDown:") {
+            int direction = name == "moveUp:" ? -1 : 1;
+            for (long i = static_cast<long>(popup_->highlighted) + direction;
+                 i >= 0 && i < static_cast<long>(popup_->rows.size()); i += direction) {
+                if (popup_->rows[i].option && !popup_->rows[i].disabled) {
+                    popup_->highlighted = i;
+                    break;
+                }
+            }
+        } else if (name == "insertNewline:") {
+            if (popup_->rows[popup_->highlighted].option) choose(popup_->highlighted);
+            popup_.reset();
+        } else if (name == "cancelOperation:") {
+            popup_.reset();
+        }
+    }
+
+    // A closed select's arrow keys choose the option before or after.
+    void step_select(forms::SelectElement& select, int direction) {
+        std::vector<forms::OptionElement*> options = select.options();
+        long at = -1;
+        for (size_t i = 0; i < options.size(); i++)
+            if (options[i] == select.selected_option()) at = static_cast<long>(i);
+        for (long i = at + direction; i >= 0 && i < static_cast<long>(options.size()); i += direction) {
+            if (!options[i]->disabled()) {
+                select.select_by_user(options[i]);
+                select.user_validity = true;
+                fire_input_and_change(select);
+                return;
+            }
+        }
+    }
+
+    // The list, under the select (or above if there's no room below), in
+    // the select's font.
+    void paint_popup() {
+        if (!popup_) return;
+        const layout::BlockBox* box = layout::box_for(*boxes_, *popup_->select);
+        if (!box) {
+            popup_.reset();
+            return;
+        }
+        const css::ComputedStyle& s = *box->style;
+        paint::FontId font = platform::font_for(s.font_family, s.font_size, s.font_weight, s.italic);
+        paint::FontId bold = platform::font_for(s.font_family, s.font_size, 700, s.italic);
+        const auto& m = platform::font_metrics(font);
+        double row_height = std::ceil(m.ascent + m.descent + m.line_gap) + 4;
+        double widest = 0;
+        for (const PopupRow& row : popup_->rows)
+            widest = std::max(widest, platform::text_width(row.option ? font : bold, row.label) + (row.indented ? 22 : 12));
+        double width = std::max(box->width, widest + 12);
+        double height = row_height * popup_->rows.size() + 2;
+        double top = box->y + box->height;
+        double view_top = scroll_y_;
+        if (top + height > view_top + height_ && box->y - height >= view_top) top = box->y - height;
+        popup_->rect = {box->x, top, width, height};
+        popup_->row_height = row_height;
+
+        display_list_.push_back(paint::FillRect{popup_->rect, css::Rgba{255, 255, 255, 1}});
+        display_list_.push_back(
+            paint::DrawBorder{popup_->rect, {1, 1, 1, 1}, {kGrey, kGrey, kGrey, kGrey},
+                              {css::BorderStyle::Solid, css::BorderStyle::Solid, css::BorderStyle::Solid,
+                               css::BorderStyle::Solid}});
+        for (size_t i = 0; i < popup_->rows.size(); i++) {
+            const PopupRow& row = popup_->rows[i];
+            double y = top + 1 + i * row_height;
+            if (i == popup_->highlighted && row.option)
+                display_list_.push_back(paint::FillRect{{box->x + 1, y, width - 2, row_height}, kHighlight});
+            css::Rgba colour = row.option && !row.disabled ? css::Rgba{0, 0, 0, 1} : css::Rgba{0x6D, 0x6D, 0x6D, 1};
+            if (!row.option) colour = {0, 0, 0, 1};
+            display_list_.push_back(paint::DrawText{box->x + (row.indented ? 16 : 6), y + 2 + m.ascent, row.label,
+                                                    row.option ? font : bold, colour});
+        }
+    }
+
+    // ---- The validation bubble ----
+
+    struct Bubble {
+        forms::Control* control;
+        std::u32string message;
+    };
+
+    // Under the control: a warning sign and the message, in a white box.
+    void paint_bubble() {
+        if (!bubble_) return;
+        const layout::BlockBox* box = layout::box_for(*boxes_, *bubble_->control);
+        if (!box) return;
+        paint::FontId font = platform::font_for({{U"system-ui", true}}, 13, 400, false);
+        paint::FontId bold = platform::font_for({{U"system-ui", true}}, 13, 700, false);
+        const auto& m = platform::font_metrics(font);
+        double text_width = platform::text_width(font, bubble_->message);
+        paint::Rect rect{box->x, box->y + box->height + 6, text_width + 46, std::ceil(m.ascent + m.descent) + 20};
+        css::Rgba border{0xC4, 0xC4, 0xC4, 1};
+        display_list_.push_back(paint::FillRect{rect, css::Rgba{255, 255, 255, 1}, {4, 4, 4, 4}});
+        display_list_.push_back(paint::DrawBorder{
+            rect, {1, 1, 1, 1}, {border, border, border, border},
+            {css::BorderStyle::Solid, css::BorderStyle::Solid, css::BorderStyle::Solid, css::BorderStyle::Solid},
+            {4, 4, 4, 4}});
+        double baseline = rect.y + 10 + m.ascent;
+        paint::Rect sign{rect.x + 10, rect.y + (rect.height - 16) / 2, 16, 16};
+        display_list_.push_back(paint::FillRect{sign, css::Rgba{0xF2, 0x99, 0x00, 1}, {3, 3, 3, 3}});
+        double mark = platform::text_width(bold, U"!");
+        display_list_.push_back(
+            paint::DrawText{sign.x + (16 - mark) / 2, baseline, U"!", bold, css::Rgba{255, 255, 255, 1}});
+        display_list_.push_back(paint::DrawText{rect.x + 34, baseline, bubble_->message, font, css::Rgba{0, 0, 0, 1}});
+    }
+
+    ipc::RendererHostRemote host_;
+    int navigation_ = 0;  // the latest navigation asked for
+    int generation_ = 0;  // which load: tasks for an older one do nothing
+    std::unique_ptr<bindings::Page> page_;
+    std::unique_ptr<dom::Document> document_;
+    std::vector<css::StyleSheet> style_sheets_;
+    bool sheets_dirty_ = false;
+    std::map<std::string, std::optional<css::StyleSheet>> linked_sheets_;  // by URL
+    bool render_scheduled_ = false;
+    std::string title_;
+    css::StyleMap styles_;
+    std::unique_ptr<layout::BlockBox> boxes_;
+    paint::DisplayList display_list_;
+    double width_ = 0, height_ = 0;
+    double scroll_y_ = 0;  // the window's, as it last said
+    std::set<paint::FontId> sent_fonts_;
+    bool caret_on_ = true;
+    dom::Element* down_target_ = nullptr;      // what the mouse went down on
+    int clicks_ = 0;
+    bool shift_ = false;
+    forms::TextControl* selecting_ = nullptr;  // being drag-selected in
+    // The focused text control and its value when focused or when it
+    // last fired change.
+    std::optional<std::pair<dom::Element*, std::u32string>> change_base_;
+    std::set<dom::Element*> clicking_;  // click() in progress
+    // Copies of the browser's storage areas: local or session, and origin.
+    std::map<std::pair<bool, std::string>, storage::Area> storage_;
+    std::optional<Popup> popup_;
+    std::optional<Bubble> bubble_;
+};
+
+}  // namespace
+
+namespace renderer {
+
+namespace {
+
+constexpr const char* kSandboxProfile =
+#include "build/renderer/renderer_sb.inc"
+    ;
+
+// From here on the process can't open files, sockets or windows; what's
+// already open, such as fd 3 and the terminal, still works.
+void enter_sandbox() {
+    std::string profile = kSandboxProfile;
+    const char* home = std::getenv("HOME");
+    std::string param = "(param \"HOME\")";
+    if (size_t at = profile.find(param); at != std::string::npos)
+        profile.replace(at, param.size(), "\"" + std::string(home ? home : "/var/empty") + "\"");
+    char* error = nullptr;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    if (sandbox_init(profile.c_str(), 0, &error) != 0) {
+        std::fprintf(stderr, "tinybrowser: the renderer's sandbox failed: %s\n", error ? error : "");
+        _exit(1);
+    }
+#pragma clang diagnostic pop
+}
+
+}  // namespace
+
+[[noreturn]] void run(bool print_bytecode) {
+    enter_sandbox();
+    js::g_print_bytecode = print_bytecode;
+    // The browser gave its end of the socket as fd 3.
+    std::shared_ptr<ipc::Channel> channel = ipc::Channel::open(3);
+    // The browser closed it, or is gone: there's no page left to show.
+    channel->set_closed_handler([](bool) { _exit(0); });
+    static Renderer page(channel);
+    ipc::bind(*channel, page);
+    dispatch_main();
+}
+
+}  // namespace renderer

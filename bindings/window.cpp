@@ -194,7 +194,10 @@ Storage* Window_get_localStorage(Window& self) {
         std::string origin = net::serialise_origin(self.page->document->url());
         if (origin == "null")
             throw_dom_exception(u"SecurityError", u"Failed to read the 'localStorage' property from 'Window': Access is denied for this document.");
-        s.area = &storage::local_storage(origin);
+        s.area = &self.page->hooks.storage_area(true, origin);
+        s.local = true;
+        s.origin = origin;
+        s.page = self.page;
     }
     return &s;
 }
@@ -204,7 +207,10 @@ Storage* Window_get_sessionStorage(Window& self) {
         std::string origin = net::serialise_origin(self.page->document->url());
         if (origin == "null")
             throw_dom_exception(u"SecurityError", u"Failed to read the 'sessionStorage' property from 'Window': Access is denied for this document.");
-        s.area = &self.page->hooks.session_storage(origin);
+        s.area = &self.page->hooks.storage_area(false, origin);
+        s.local = false;
+        s.origin = origin;
+        s.page = self.page;
     }
     return &s;
 }
@@ -218,10 +224,17 @@ void Storage_setItem(Storage& self, std::u16string key, std::u16string value) {
     if (self.area->get(key) == value) return;
     if (!self.area->set(key, value))
         throw_dom_exception(u"QuotaExceededError", u"Failed to execute 'setItem' on 'Storage': Setting the value of '" + key + u"' exceeded the quota.");
+    self.page->hooks.storage_put(self.local, self.origin, key, value);
 }
-void Storage_removeItem(Storage& self, std::u16string key) { self.area->remove(key); }
+void Storage_removeItem(Storage& self, std::u16string key) {
+    if (!self.area->get(key)) return;
+    self.area->remove(key);
+    self.page->hooks.storage_delete(self.local, self.origin, key);
+}
 void Storage_clear(Storage& self) {
-    if (self.area->size()) self.area->clear();
+    if (!self.area->size()) return;
+    self.area->clear();
+    self.page->hooks.storage_clear(self.local, self.origin);
 }
 std::vector<std::u16string> Storage_supported_names(Storage& self) { return self.area->keys(); }
 void Storage_named_set(Storage& self, const std::u16string& name, std::u16string value) { Storage_setItem(self, name, value); }
@@ -385,7 +398,7 @@ js::Value Window_fetch(Window& self, js::Value input, const dict::RequestInit& i
             js::Value resolve = keep->elements[0], reject = keep->elements[1];
             js::heap().remove_roots(root);
             try {
-                js::Value v = wrap(make_response(net::fetch(request)), &kInfo_Response);
+                js::Value v = wrap(make_response(p->hooks.fetch(request)), &kInfo_Response);
                 p->call_reporting(resolve, js::Value(), js::Args(&v, 1));
             } catch (const net::NetworkError& e) {
                 if (dynamic_cast<const net::CorsError*>(&e))

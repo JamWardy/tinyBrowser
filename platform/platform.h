@@ -27,13 +27,22 @@ struct FontMetrics {
 // id.
 paint::FontId font_for(const std::vector<css::FontFamily>& families, double size, int weight, bool italic);
 const FontMetrics& font_metrics(paint::FontId font);
+
+// What font_for was asked for a font, so another process can find it.
+struct FontRequest {
+    std::vector<css::FontFamily> families;
+    double size;
+    int weight;
+    bool italic;
+};
+const FontRequest& font_request(paint::FontId font);
 double text_width(paint::FontId font, std::u32string_view text);
 
 // What the window shows, which the browser provides.
 class Page {
 public:
     virtual ~Page() = default;
-    // Lays the page out for a viewport of this size, in points.
+    // The viewport's size, in points; the page is laid out for it.
     virtual void layout(double width, double height) = 0;
     virtual double height() const = 0;
     virtual const paint::DisplayList& display_list() const = 0;
@@ -44,25 +53,26 @@ public:
     virtual void mouse_dragged(double x, double y) = 0;
     virtual void mouse_up(double x, double y) = 0;
     virtual void mouse_moved(double x, double y) = 0;
-    // The wheel over a point: true if the page scrolled something of
-    // its own with it, such as a textarea.
-    virtual bool wheel(double x, double y, double dy) = 0;
+    // The wheel over a point: scroll_window runs if the page didn't
+    // scroll something of its own with it, such as a textarea.
+    virtual void wheel(double x, double y, double dy, std::function<void()> scroll_window) = 0;
 
-    // A key going down or up, before Cocoa's text input sees it: false
-    // if the page cancelled it, which stops the typing it would do.
+    // A key going down or up, before Cocoa's text input sees it: type
+    // gives it to Cocoa's text input unless the page cancelled it.
     struct Key {
         std::u16string key, code;
         bool shift, control, alt, meta, repeat;
     };
-    virtual bool key_event(bool down, const Key& key) = 0;
+    virtual void key_event(bool down, const Key& key, std::function<void()> type) = 0;
     // Typing, as Cocoa's text input gives it: text to insert, or a
     // standard command such as "moveLeft:" or "copy:".
     virtual void insert_text(const std::u32string& text) = 0;
     virtual void command(const std::string& name) = 0;
 
-    // Half a second has passed: the caret blinks.
-    virtual void blink() = 0;
+    // The window scrolled, by the user or as asked.
+    virtual void scrolled(double y) = 0;
     virtual void back() = 0;
+    virtual void reload() = 0;
 };
 
 // Opens the window on page and runs until the user quits.
@@ -70,11 +80,9 @@ void run(Page& page);
 
 void set_title(const std::string& title);
 
-// A new page: lays it out at the window's size, scrolls to the top and
-// redraws.
+// A new page: scrolls to the top and redraws.
 void page_changed();
-// The same page has changed: lays it out again and redraws, keeping
-// the scroll position.
+// The same page has changed: redraws, keeping the scroll position.
 void page_updated();
 // Runs a function on the main thread's run loop after a delay, in
 // seconds; the event loop's tasks and timers run this way.

@@ -222,7 +222,24 @@ As in `DESIGN.md`:
 
 ## Stage 10: processes
 
-- [ ] Design it in `DESIGN.md`, after reading Chromium's docs on its
+As in `DESIGN.md`:
+
+- [x] Design it in `DESIGN.md`, after reading Chromium's docs on its
       process model
-- [ ] The browser process and the renderer process
-- [ ] Try it by hand
+- [x] `net/make_public_suffixes.py`, the `net/public_suffixes.inc` it
+      writes, and sites, in `browser/site.cpp`
+- [x] `ipc/page.mojom`, `ipc/generate.py` and the channel, in
+      `ipc/channel.cpp`
+- [x] The renderer process, in `renderer/`: stage 9's page, talking to
+      the browser through `RendererHost`
+- [x] The browser process, in `browser/`: launching renderers, choosing
+      one by site, navigation and history, the network thread, storage,
+      and bad messages
+- [x] Frames and fonts, input with its replies, and scrolling, in
+      `platform/`
+- [x] The sandbox, `renderer/renderer.sb`
+- [x] The crash page, and Reload
+- [ ] Try it by hand: the shop with its gateway; a cross-site link and
+      back; a slow page with the window still live; killing the
+      renderer; a renderer asking for another site's storage
+
