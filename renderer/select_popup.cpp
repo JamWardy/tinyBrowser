@@ -1,3 +1,4 @@
+#include "fonts/font_faces.h"
 #include "renderer/select_popup.h"
 
 #include <algorithm>
@@ -59,8 +60,10 @@ void SelectPopup::step_highlight(int direction) {
 
 void SelectPopup::paint(const layout::BlockBox& box, double view_top, double view_height, paint::DisplayList& list) {
     const css::ComputedStyle& s = *box.style;
-    paint::FontId font = platform::font_for(s.font_family, s.font_size, s.font_weight, s.italic);
-    paint::FontId bold = platform::font_for(s.font_family, s.font_size, 700, s.italic);
+    paint::FontId font = fonts::font_of(s);
+    css::ComputedStyle bold_style = s;
+    bold_style.font_weight = 700;
+    paint::FontId bold = fonts::font_of(bold_style);
     const auto& m = platform::font_metrics(font);
     row_height = std::ceil(m.ascent + m.descent + m.line_gap) + 4;
     double widest = 0;
@@ -68,9 +71,10 @@ void SelectPopup::paint(const layout::BlockBox& box, double view_top, double vie
         widest = std::max(widest, platform::text_width(row.option ? font : bold, row.label) + (row.indented ? 22 : 12));
     double width = std::max(box.width, widest + 12);
     double height = row_height * rows.size() + 2;
-    double top = box.y + box.height;
-    if (top + height > view_top + view_height && box.y - height >= view_top) top = box.y - height;
-    rect = {box.x, top, width, height};
+    paint::Rect at = layout::page_rect(box);
+    double top = at.y + box.height;
+    if (top + height > view_top + view_height && at.y - height >= view_top) top = at.y - height;
+    rect = {at.x, top, width, height};
 
     list.push_back(paint::FillRect{rect, css::Rgba{255, 255, 255, 1}});
     list.push_back(paint::DrawBorder{

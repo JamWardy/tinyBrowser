@@ -108,6 +108,8 @@ struct FontFaceRule {
 // considered.
 std::optional<FontFaceRule> parse_font_face(const std::vector<Declaration>& declarations);
 
+// An <easing-function>, as a keyframe's animation-timing-function gives.
+std::optional<EasingFunction> parse_easing(const std::vector<ComponentValue>& value);
 
 // Colour values, which presentational hints parse too.
 std::optional<Rgba> parse_color(const ComponentValue& value);

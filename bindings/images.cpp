@@ -30,6 +30,7 @@ void ScriptHost::update_image_data(images::ImageElement& image) {
     if (!src) {
         image.state = images::Unavailable{};
         image.current_url.clear();
+        image.set_needs_reattach();
         hooks.rendering_needed();
         return;
     }
@@ -38,6 +39,7 @@ void ScriptHost::update_image_data(images::ImageElement& image) {
     if (!url) {
         image.state = images::Broken{};
         image.current_url = from_dom(*src);
+        image.set_needs_reattach();
         hooks.rendering_needed();
         queue_task([&image, generation] {
             if (image.generation == generation) fire(u"error", image);
@@ -54,6 +56,7 @@ void ScriptHost::update_image_data(images::ImageElement& image) {
     }
     if (image.is_lazy()) {
         image.pending = ImageElement::Pending::Lazy;
+        image.set_needs_reattach();
         hooks.rendering_needed();
         return;
     }
@@ -72,7 +75,7 @@ void ScriptHost::resume_lazy_load(images::ImageElement& image) {
 void ScriptHost::fetch_image(images::ImageElement& image, net::Url url) {
     int generation = image.generation;
     image.pending = images::ImageElement::Pending::Fetch;
-    hooks.rendering_needed();
+    image.set_needs_reattach();
     queue_task([this, &image, generation, url] {
         if (image.generation != generation) return;
         net::Request request;
@@ -99,6 +102,9 @@ void ScriptHost::fetch_image(images::ImageElement& image, net::Url url) {
         image.current_url = js::to_u16(url.serialise());
         if (decoded) image.state = images::Available{images::keep(std::move(*decoded))};
         else image.state = images::Broken{};
+        image.frame = 0;
+        image.animation_start.reset();
+        image.set_needs_reattach();
         hooks.rendering_needed();
         fire(decoded ? u"load" : u"error", image);
         settle_decodes(image);

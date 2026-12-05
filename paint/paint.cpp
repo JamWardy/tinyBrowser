@@ -306,7 +306,7 @@ void paint_image(const BlockBox& box, Point at, DisplayList& list) {
     for (int i = 0; i < 4; i++) radii[i] = std::max(0.0, radii[i] - std::max(insets[i][0], insets[i][1]));
     list.push_back(BeginClip{content, radii});
     list.push_back(DrawImage{{content.x + (content.width - w) / 2, content.y + (content.height - h) / 2, w, h},
-                             decoded->frames[0].id});
+                             decoded->frames[std::min(image->frame, decoded->frames.size() - 1)].id});
     list.push_back(EndClip{});
 }
 

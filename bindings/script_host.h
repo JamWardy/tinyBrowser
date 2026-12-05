@@ -32,6 +32,18 @@ public:
     // An element's content box as laid out now, laying out first if
     // anything changed; none if it isn't rendered.
     virtual std::optional<paint::Rect> content_box(const dom::Element& element) = 0;
+    // An element's border box in the viewport, and what's left of it
+    // inside the boxes that clip it on its containing block chain below
+    // `root` (all of them for none), edges included; none if it isn't
+    // rendered, it's wholly clipped, or root isn't on that chain.
+    struct ClippedBox {
+        paint::Rect box;
+        std::optional<paint::Rect> clipped;
+    };
+    virtual std::optional<ClippedBox> clipped_box(const dom::Element& element, const dom::Element* root) = 0;
+    // An element's padding box in the viewport if it clips what's in it,
+    // else its border box: an IntersectionObserver root's rectangle.
+    virtual std::optional<paint::Rect> clip_rect(const dom::Element& element) = 0;
     virtual double viewport_width() = 0;
     virtual double viewport_height() = 0;
     virtual double scroll_y() = 0;
@@ -128,6 +140,12 @@ public:
     // decode()'s promise, settled now in a task if nothing's pending.
     void wait_for_decode(images::ImageElement& image, js::ArrayObject* functions);
     void script_end_tag(dom::Element& script) override;
+
+    // IntersectionObserver (bindings/intersection.cpp): those made, and
+    // the update the rendering steps run after layout.
+    std::vector<IntersectionObserver*> intersection_observers;
+    bool intersection_task_queued = false;
+    void update_intersection_observations();
 
 private:
     struct PendingScript {

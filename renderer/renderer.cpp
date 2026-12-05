@@ -13,6 +13,7 @@
 #include <sandbox.h>
 #include <unistd.h>
 
+#include "bindings/animation.h"
 #include "bindings/dialogs.h"
 #include "bindings/drag.h"
 #include "bindings/script_host.h"
@@ -152,6 +153,14 @@ public:
         });
     }
 
+    // Date's local time and Intl's defaults: TZ for the C library, read
+    // from /usr/share/zoneinfo, which the sandbox allows.
+    void SetLocale(std::string locale, std::string time_zone) override {
+        setenv("TZ", time_zone.c_str(), 1);
+        tzset();
+        platform::use_dates(locale, time_zone);
+    }
+
     void ReducedMotion(bool reduce) override {
         if (reduce == reduced_motion_) return;
         reduced_motion_ = reduce;
@@ -162,6 +171,7 @@ public:
         scroll_y_ = y;
         if (!boxes_) return;
         load_lazy_images();
+        if (script_host_) script_host_->update_intersection_observations();
     }
 
 private:
@@ -172,10 +182,58 @@ private:
         if (!doc()) return;
         build();
         if (keep_caret_in_view()) build();
+        if (script_host_) script_host_->update_intersection_observations();
         std::u32string title = doc()->title();
         std::string shown = title.empty() ? doc()->url().serialise() : util::utf8_encode(title);
         if (shown != title_) host_.SetTitle(title_ = shown);
+        animate();
         paint();
+    }
+
+    // ---- The frame clock ----
+
+    static double now_ms() {
+        static auto start = std::chrono::steady_clock::now();
+        return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+    }
+
+    // Moves what animates on to now, and has a tick come when it next
+    // changes; whether anything did.
+    bool animate() {
+        if (!doc()) return false;
+        double now = now_ms();
+        bool changed = false;
+        std::optional<double> next;
+        auto soonest = [&](std::optional<double> delay) {
+            if (delay && (!next || *delay < *next)) next = delay;
+        };
+        // Animated images play from when they're first shown.
+        forms::each_element(*doc(), [&](dom::Element& e) {
+            auto* image = dynamic_cast<images::ImageElement*>(&e);
+            const images::Decoded* decoded = image ? image->decoded() : nullptr;
+            if (!decoded || decoded->frames.size() < 2) return;
+            if (!image->animation_start) image->animation_start = now;
+            auto [frame, delay] = images::frame_at(*decoded, now - *image->animation_start);
+            if (frame != image->frame) changed = true;
+            image->frame = frame;
+            soonest(delay);
+        });
+        // CSS animations and transitions, a frame each 16ms while any
+        // changes with time.
+        if (style_engine_ && style_engine_->animating()) soonest(16.0);
+        if (next) schedule_tick(now + *next);
+        return changed;
+    }
+
+    void schedule_tick(double at) {
+        if (tick_at_ && *tick_at_ <= at) return;
+        tick_at_ = at;
+        platform::schedule(std::max(0.0, at - now_ms()) / 1000, [this, at] {
+            if (tick_at_ != at) return;
+            tick_at_.reset();
+            if (style_engine_ && style_engine_->animating()) send_frame(false);
+            else if (animate()) repaint();
+        });
     }
 
     const css::StyleMap& styles() const { return style_engine_->styles(); }
@@ -819,6 +877,54 @@ public:
         return paint::Rect{at.x + left, at.y + top, box->content_width(),
                            box->height - top - box->border[kBottom] - box->padding[kBottom]};
     }
+    std::optional<ClippedBox> clipped_box(const dom::Element& element, const dom::Element* root) override {
+        const layout::BlockBox* box = boxes_ ? layout::box_for(*boxes_, element) : nullptr;
+        if (!box) return std::nullopt;
+        const layout::BlockBox* root_box = root ? layout::box_for(*boxes_, *root) : nullptr;
+        if (root && !root_box) return std::nullopt;
+        // Up the containing block chain to root, or to the viewport; a
+        // fixed box's chain ends there, and it doesn't scroll.
+        bool fixed = false, reached_root = !root;
+        std::optional<paint::Rect> clipped = layout::page_rect(*box);
+        for (const layout::BlockBox* b = box;;) {
+            if (b->style->position == css::Position::Fixed && !layout::containing_box(*b)) fixed = true;
+            b = layout::containing_box(*b);
+            if (!b) break;
+            if (b == root_box) {
+                reached_root = true;
+                break;
+            }
+            // The root box's overflow is the viewport's.
+            if (b->parent && layout::clips(*b) && clipped) clipped = intersect(*clipped, padding_rect(*b));
+        }
+        if (!reached_root) return std::nullopt;
+        double dy = fixed ? 0 : -scroll_y_;
+        auto shift = [dy](paint::Rect r) { return paint::Rect{r.x, r.y + dy, r.width, r.height}; };
+        ClippedBox out{shift(layout::page_rect(*box)), std::nullopt};
+        if (clipped) out.clipped = shift(*clipped);
+        return out;
+    }
+    std::optional<paint::Rect> clip_rect(const dom::Element& element) override {
+        const layout::BlockBox* box = boxes_ ? layout::box_for(*boxes_, element) : nullptr;
+        if (!box) return std::nullopt;
+        auto geometry = clipped_box(element, nullptr);
+        double dy = geometry->box.y - layout::page_rect(*box).y;
+        paint::Rect r = layout::clips(*box) ? padding_rect(*box) : layout::page_rect(*box);
+        return paint::Rect{r.x, r.y + dy, r.width, r.height};
+    }
+    static paint::Rect padding_rect(const layout::BlockBox& b) {
+        using namespace css;
+        paint::Rect r = layout::page_rect(b);
+        return {r.x + b.border[kLeft], r.y + b.border[kTop], r.width - b.border[kLeft] - b.border[kRight],
+                r.height - b.border[kTop] - b.border[kBottom]};
+    }
+    // Edges touching count.
+    static std::optional<paint::Rect> intersect(paint::Rect a, paint::Rect b) {
+        double left = std::max(a.x, b.x), top = std::max(a.y, b.y);
+        double right = std::min(a.x + a.width, b.x + b.width), bottom = std::min(a.y + a.height, b.y + b.height);
+        if (right < left || bottom < top) return std::nullopt;
+        return paint::Rect{left, top, right - left, bottom - top};
+    }
     double viewport_width() override { return width_; }
     double viewport_height() override { return height_; }
     double scroll_y() override { return scroll_y_; }
@@ -1267,7 +1373,11 @@ private:
         if (!style_engine_) style_engine_ = std::make_unique<css::StyleEngine>(*doc());
         auto sheets = load_style_sheets(*doc());
         font_faces_.update(sheets);
+        style_engine_->set_time(now_ms());
         style_engine_->update(sheets, css::MediaValues{width_, height_, reduced_motion_});
+        // Their events, fired in a task.
+        for (const css::AnimationEvent& e : style_engine_->take_animation_events())
+            if (script_host_) script_host_->queue_task([e] { bindings::fire_animation_event(e); });
         boxes_ = layout::build_box_tree(*doc(), styles(), style_engine_->pseudo_styles(), std::move(boxes_), generated_);
         if (boxes_) layout::layout_tree(*boxes_, width_, height_);
         load_lazy_images();
@@ -1620,6 +1730,7 @@ private:
     // to the last frame's height.
     std::vector<std::function<void()>> after_frame_;
     bool caret_on_ = true;
+    std::optional<double> tick_at_;  // when the frame clock next ticks
     dom::Element* down_target_ = nullptr;      // what the mouse went down on
     int clicks_ = 0;
     bool shift_ = false;

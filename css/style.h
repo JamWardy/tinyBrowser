@@ -323,6 +323,27 @@ enum NumericVariant : unsigned {
 
 enum class Appearance { None, Auto };
 
+// ---- Animations and transitions (CSS Animations 1, CSS Transitions 1) ----
+
+// An <easing-function> (CSS Easing 1): cubic-bezier() (linear and the
+// ease keywords are ones) or steps().
+struct EasingFunction {
+    enum class Kind { CubicBezier, Steps };
+    enum class StepPosition { JumpStart, JumpEnd, JumpNone, JumpBoth };
+    Kind kind = Kind::CubicBezier;
+    double x1 = 0.25, y1 = 0.1, x2 = 0.25, y2 = 1;  // ease
+    int steps = 1;
+    StepPosition position = StepPosition::JumpEnd;
+    // The output progress for an input progress.
+    double operator()(double t) const;
+    bool operator==(const EasingFunction&) const = default;
+};
+enum class AnimationDirection { Normal, Reverse, Alternate, AlternateReverse };
+enum class AnimationFillMode { None, Forwards, Backwards, Both };
+// A transition-property item: all, none, or a property by name, kept
+// as written so the other lists still line up with unknown ones.
+using TransitionProperty = std::u32string;
+
 // Sides in CSS's order: top, right, bottom, left.
 enum Side { kTop, kRight, kBottom, kLeft };
 
@@ -449,6 +470,19 @@ struct ComputedStyle {
     std::optional<Rgba> stroke;
     LengthPercentage stroke_width = Px{1};
     double fill_opacity = 1, stroke_opacity = 1;
+
+    // Each animation-* and transition-* longhand's list, as computed:
+    // matched up by index when used. A name of "none" is no animation;
+    // times are in ms; an iteration count is infinity for infinite.
+    std::vector<std::u32string> animation_name{U"none"};
+    std::vector<double> animation_duration{0}, animation_delay{0}, animation_iteration_count{1};
+    std::vector<EasingFunction> animation_timing_function{EasingFunction{}};
+    std::vector<AnimationDirection> animation_direction{AnimationDirection::Normal};
+    std::vector<AnimationFillMode> animation_fill_mode{AnimationFillMode::None};
+    std::vector<bool> animation_paused{false};
+    std::vector<TransitionProperty> transition_property{U"all"};
+    std::vector<double> transition_duration{0}, transition_delay{0};
+    std::vector<EasingFunction> transition_timing_function{EasingFunction{}};
 
     CustomProperties custom;
     // Computed from the viewport's size, as Blink's HasViewportUnits

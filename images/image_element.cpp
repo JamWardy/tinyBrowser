@@ -40,6 +40,20 @@ const platform::DecodedImage* pixels(paint::ImageId id) {
     return nullptr;
 }
 
+std::pair<size_t, std::optional<double>> frame_at(const Decoded& decoded, double elapsed) {
+    double total = 0;
+    for (const auto& f : decoded.frames) total += f.duration;
+    if (decoded.frames.size() < 2 || total <= 0) return {0, std::nullopt};
+    // Done: its last frame stays.
+    if (decoded.plays > 0 && elapsed >= total * decoded.plays) return {decoded.frames.size() - 1, std::nullopt};
+    double t = std::fmod(elapsed, total);
+    for (size_t i = 0; i < decoded.frames.size(); i++) {
+        if (t < decoded.frames[i].duration) return {i, decoded.frames[i].duration - t};
+        t -= decoded.frames[i].duration;
+    }
+    return {decoded.frames.size() - 1, std::nullopt};
+}
+
 // The attributes whose change is a "relevant mutation" (HTML 4.8.4.3.5);
 // srcset and sizes are among them, but tinybrowser has no srcset.
 void ImageElement::attribute_changed(const std::u32string& name) {

@@ -42,6 +42,9 @@ class File;
 class FileList;
 class DataTransfer;
 class DOMException;
+class DOMRectReadOnly;
+class IntersectionObserver;
+class IntersectionObserverEntry;
 
 // An interface: its name, what it inherits, and how its objects answer
 // indexed and named properties (Web IDL's legacy platform objects).

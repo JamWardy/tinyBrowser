@@ -62,6 +62,10 @@ ScriptHost::ScriptHost(BrowserHooks& h) : hooks(h) {
         }
         for (js::Object* p : rejected_unhandled_) t.mark(p);
         for (auto& [url, m] : modules_) t.mark(m);
+        for (auto& [image, functions] : decodes_) t.mark(functions);
+        // An observer observing anything is kept, as its targets are.
+        for (IntersectionObserver* o : intersection_observers)
+            if (!o->targets.empty()) t.mark(o->wrapper);
         window.trace(t);
         trace_bindings(t);
     });

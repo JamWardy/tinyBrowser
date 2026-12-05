@@ -16,6 +16,7 @@ void install_promise(Realm* r);
 void install_json(Realm* r);
 void install_regexp(Realm* r);
 void install_date(Realm* r);
+void install_intl(Realm* r);
 
 Value parse_int(Value string, Value radix);
 Value parse_float(Value string);

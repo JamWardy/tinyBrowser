@@ -25,6 +25,9 @@ struct Natural {
 // Its natural size and ratio: the decoded image's, or 0 by 0 with no
 // ratio while it loads, as Blink's LayoutImage has.
 Natural natural_of(const BlockBox& box) {
+    // An svg has no natural size here, its width and height attributes
+    // being its CSS size; its viewBox gives its ratio.
+    if (box.element && is_svg_root(*box.element)) return {std::nullopt, std::nullopt, svg_ratio(*box.element)};
     auto* image = dynamic_cast<const images::ImageElement*>(box.element);
     const images::Decoded* d = image ? image->decoded() : nullptr;
     if (!d) return {0.0, 0.0, std::nullopt};
@@ -145,6 +148,7 @@ std::pair<double, double> used_size(const BlockBox& box, std::optional<double> c
 }  // namespace
 
 bool is_replaced(const BlockBox& box) {
+    if (box.element && box.pseudo == BlockBox::Pseudo::None && is_svg_root(*box.element)) return true;
     auto* image = dynamic_cast<const images::ImageElement*>(box.element);
     return image && image->potentially_available();
 }
@@ -182,8 +186,7 @@ Intrinsic replaced_intrinsic_widths(const BlockBox& box, bool use_width) {
     measured.element = box.element;
     set_edges(measured, 0);
     double w = used_size(measured, std::nullopt, std::nullopt, nullptr).first + frame_width(measured);
-    bool compressible =
-        std::holds_alternative<css::Percent>(style.width) || std::holds_alternative<css::Percent>(style.max_width);
+    bool compressible = css::needs_basis(style.width) || css::needs_basis(style.max_width);
     return {compressible ? frame_width(measured) : w, w};
 }
 

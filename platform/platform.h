@@ -146,6 +146,11 @@ void set_drag_operation(unsigned operation);
 // A file's MIME type, from its extension, or empty.
 std::string mime_type_for(const std::string& path);
 
+// Dates (datetime.mm): Intl.DateTimeFormat's host, for this locale and
+// time zone; and the system's, which the browser reads.
+void use_dates(const std::string& locale, const std::string& time_zone);
+std::pair<std::string, std::string> system_locale_and_time_zone();
+
 // Whether macOS's Reduce motion is on.
 bool prefers_reduced_motion();
 

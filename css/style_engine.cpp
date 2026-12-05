@@ -373,6 +373,12 @@ void StyleEngine::update(const std::vector<const StyleSheet*>& sheets, const Med
                     const_cast<dom::Element*>(e)->set_needs_style_recalc(dom::StyleChange::Local);
     }
     poll_states();
+    // What animates is styled again at the new time; what left the
+    // document stops.
+    for (dom::Element* e : animations_.ticking()) {
+        if (e->is_connected()) e->set_needs_style_recalc(dom::StyleChange::Local);
+        else animations_.remove(*e);
+    }
     styled_ = true;
     set_match_record(&record_);
     static const ComputedStyle initial;
@@ -454,7 +460,20 @@ void StyleEngine::recalc(dom::Element& element, const ComputedStyle& parent, Pro
     if (needed) {
         const dom::Element* root = document_.document_element();
         double root_font_size = &element == root ? 16 : styles_.at(root)->font_size;
-        auto style = compute_style(element, parent, sheets_, root_font_size, media_);
+        std::vector<bool> important;
+        auto style = compute_style(element, parent, sheets_, root_font_size, media_, {}, &important);
+        bool animates = animations_.has(element) ||
+                        std::any_of(style->animation_name.begin(), style->animation_name.end(),
+                                    [](const std::u32string& n) { return n != U"none"; }) ||
+                        std::any_of(style->transition_duration.begin(), style->transition_duration.end(),
+                                    [](double d) { return d > 0; }) ||
+                        std::any_of(style->transition_delay.begin(), style->transition_delay.end(),
+                                    [](double d) { return d > 0; });
+        if (animates) {
+            ComputeContext context{parent, root_font_size, media_.width, media_.height};
+            animations_.apply(element, it == styles_.end() ? nullptr : it->second.get(), *style, important, context,
+                              sheets_, media_, displayed(element, *style));
+        }
         if (it == styles_.end()) {
             it = styles_.emplace(&element, std::move(style)).first;
             children = std::max(children, Propagate::Children);
@@ -478,6 +497,19 @@ void StyleEngine::recalc(dom::Element& element, const ComputedStyle& parent, Pro
     }
     element.child_needs_style_recalc = false;
     if (dom::ShadowRoot* shadow = element.shadow_root()) shadow->child_needs_style_recalc = false;
+}
+
+// Neither it nor an ancestor is display: none; those are styled before
+// it.
+bool StyleEngine::displayed(const dom::Element& element, const ComputedStyle& style) const {
+    if (style.display == Display::None) return false;
+    for (const dom::Node* n = element.flat_parent(); n; n = n->flat_parent()) {
+        auto* e = dynamic_cast<const dom::Element*>(n);
+        if (!e) continue;
+        auto it = styles_.find(e);
+        if (it != styles_.end() && it->second->display == Display::None) return false;
+    }
+    return true;
 }
 
 }  // namespace css

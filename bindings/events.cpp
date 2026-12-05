@@ -3,6 +3,7 @@
 
 #include <chrono>
 
+#include "bindings/animation.h"
 #include "bindings/script_host.h"
 #include "build/bindings/impl.h"
 #include "js/parser.h"
@@ -275,6 +276,43 @@ Event* event_from(const InterfaceInfo* info, const std::u16string& type, const I
 }  // namespace
 
 Event* Event_construct(std::u16string type, const dict::EventInit& init) { return event_from(&kInfo_Event, type, init); }
+Event* AnimationEvent_construct(std::u16string type, const dict::AnimationEventInit& init) {
+    Event* e = event_from(&kInfo_AnimationEvent, type, init);
+    e->css_name = init.animationName;
+    e->elapsed_time = init.elapsedTime;
+    e->pseudo_element = init.pseudoElement;
+    return e;
+}
+std::u16string AnimationEvent_get_animationName(Event& self) { return self.css_name; }
+double AnimationEvent_get_elapsedTime(Event& self) { return self.elapsed_time; }
+std::u16string AnimationEvent_get_pseudoElement(Event& self) { return self.pseudo_element; }
+
+Event* TransitionEvent_construct(std::u16string type, const dict::TransitionEventInit& init) {
+    Event* e = event_from(&kInfo_TransitionEvent, type, init);
+    e->css_name = init.propertyName;
+    e->elapsed_time = init.elapsedTime;
+    e->pseudo_element = init.pseudoElement;
+    return e;
+}
+std::u16string TransitionEvent_get_propertyName(Event& self) { return self.css_name; }
+double TransitionEvent_get_elapsedTime(Event& self) { return self.elapsed_time; }
+std::u16string TransitionEvent_get_pseudoElement(Event& self) { return self.pseudo_element; }
+
+// Fired as Blink fires them: bubbling, not cancelable.
+void fire_animation_event(const css::AnimationEvent& a) {
+    using T = css::AnimationEvent::Type;
+    static const char16_t* const names[] = {u"animationstart", u"animationiteration", u"animationend",
+                                            u"animationcancel", u"transitionrun", u"transitionstart",
+                                            u"transitionend", u"transitioncancel"};
+    bool transition = a.type >= T::TransitionRun;
+    Event* e = make_event(transition ? &kInfo_TransitionEvent : &kInfo_AnimationEvent, names[static_cast<int>(a.type)],
+                          true, false);
+    e->trusted = true;
+    e->css_name = from_dom(a.name);
+    e->elapsed_time = a.elapsed;
+    dispatch(*e, *a.target);
+}
+
 Event* CustomEvent_construct(std::u16string type, const dict::CustomEventInit& init) {
     Event* e = event_from(&kInfo_CustomEvent, type, init);
     e->detail_value = init.detail;

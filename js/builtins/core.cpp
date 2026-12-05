@@ -696,6 +696,7 @@ void install_builtins(Realm* r) {
     install_json(r);
     install_regexp(r);
     install_date(r);
+    install_intl(r);
 }
 
 }  // namespace js

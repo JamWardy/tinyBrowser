@@ -54,7 +54,7 @@ dom::Element* flat_parent(const dom::Node& node) {
 bool is_link(const dom::Element& e) { return (e.is_html(U"a") || e.is_html(U"area")) && e.has_attribute(U"href"); }
 
 bool focusable(const dom::Element& e, const css::StyleMap& styles) {
-    if (e.shadow_host()) return false;
+    if (e.shadow_host() || e.document().is_inert(e)) return false;
     bool kind = is_link(e) || dynamic_cast<const forms::ButtonElement*>(&e) ||
                 dynamic_cast<const forms::SelectElement*>(&e) ||
                 dynamic_cast<const forms::TextAreaElement*>(&e) || tabindex(e).has_value();

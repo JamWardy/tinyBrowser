@@ -371,9 +371,6 @@ void install_date(Realm* r) {
     string_method(u"toString", [](double t) { return date_string(local_time(t)) + " " + time_string(local_time(t)) + " " + time_zone_string(t); });
     string_method(u"toDateString", [](double t) { return date_string(local_time(t)); });
     string_method(u"toTimeString", [](double t) { return time_string(local_time(t)) + " " + time_zone_string(t); });
-    string_method(u"toLocaleString", [](double t) { return date_string(local_time(t)) + " " + time_string(local_time(t)); });
-    string_method(u"toLocaleDateString", [](double t) { return date_string(local_time(t)); });
-    string_method(u"toLocaleTimeString", [](double t) { return time_string(local_time(t)); });
     string_method(u"toUTCString", [](double t) {
         return std::string(kDays[static_cast<int>(week_day(t))]) + ", " + pad(date_from_time(t), 2) + " " +
                kMonths[static_cast<int>(month_from_time(t))] + " " + year_text(year_from_time(t)) + " " + time_string(t) + " GMT";

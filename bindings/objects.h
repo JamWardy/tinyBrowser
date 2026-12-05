@@ -52,6 +52,10 @@ public:
     js::Value detail_value = js::Value::null();
     js::Value promise, reason;
     DataTransfer* data_transfer = nullptr;  // a DragEvent's
+    // An AnimationEvent's animationName or a TransitionEvent's
+    // propertyName, and their elapsedTime and pseudoElement.
+    std::u16string css_name, pseudo_element;
+    double elapsed_time = 0;
 
     void trace(js::Tracer& t) override;
 };
@@ -243,6 +247,50 @@ public:
     Mode mode = Mode::ReadWrite;
     std::u16string drop_effect = u"none";
     FileList* empty_files = nullptr;
+    void trace(js::Tracer& t) override;
+};
+
+// A rectangle given to script (Geometry 1).
+class DOMRectReadOnly : public Owned {
+public:
+    paint::Rect rect{};
+};
+
+// An IntersectionObserver (Intersection Observer 2.2). It's kept by
+// the script host while it observes anything, as each target's
+// registration keeps it.
+class IntersectionObserverEntry;
+class IntersectionObserver : public Owned {
+public:
+    struct Margin {
+        enum class Unit { Px, Percent } unit;
+        double value;
+    };
+    // A target, and what the last update found for it.
+    struct Registration {
+        dom::Element* target;
+        int previous_threshold_index = -1;
+        bool previous_is_intersecting = false;
+    };
+    ScriptHost* host = nullptr;
+    js::Value callback;
+    dom::Node* root = nullptr;  // an element or document; none, the implicit root
+    std::array<Margin, 4> root_margin{};  // top, right, bottom, left
+    std::vector<double> thresholds;
+    js::Object* thresholds_array = nullptr;
+    std::vector<Registration> targets;
+    std::vector<IntersectionObserverEntry*> queued;
+    ~IntersectionObserver() override;
+    void trace(js::Tracer& t) override;
+};
+
+class IntersectionObserverEntry : public Owned {
+public:
+    double time = 0;
+    DOMRectReadOnly *root_bounds = nullptr, *bounding_client_rect = nullptr, *intersection_rect = nullptr;
+    bool is_intersecting = false;
+    double intersection_ratio = 0;
+    dom::Element* target = nullptr;
     void trace(js::Tracer& t) override;
 };
 

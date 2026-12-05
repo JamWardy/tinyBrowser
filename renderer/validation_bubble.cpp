@@ -11,7 +11,8 @@ void ValidationBubble::paint(const layout::BlockBox& box, paint::DisplayList& li
     paint::FontId bold = platform::font_for({{U"system-ui", true}}, 13, 700, false);
     const auto& m = platform::font_metrics(font);
     double text_width = platform::text_width(font, message);
-    paint::Rect rect{box.x, box.y + box.height + 6, text_width + 46, std::ceil(m.ascent + m.descent) + 20};
+    paint::Rect at = layout::page_rect(box);
+    paint::Rect rect{at.x, at.y + box.height + 6, text_width + 46, std::ceil(m.ascent + m.descent) + 20};
     css::Rgba border{0xC4, 0xC4, 0xC4, 1};
     list.push_back(paint::FillRect{rect, css::Rgba{255, 255, 255, 1}, {4, 4, 4, 4}});
     list.push_back(paint::DrawBorder{

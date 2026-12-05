@@ -78,6 +78,7 @@ enum class ObjectKind {
     Ordinary, Array, Function, Error, Boolean, Number, String, Symbol, Date, RegExp, Map, Set, WeakMap,
     WeakSet, Promise, Generator, AsyncGenerator, Arguments, ArrayIterator, MapIterator, SetIterator,
     StringIterator, RegExpStringIterator, ForInIterator, AsyncFromSyncIterator, ModuleNamespace, Host,
+    DateTimeFormat,
 };
 
 class Object : public Cell {

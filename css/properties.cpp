@@ -912,6 +912,161 @@ std::vector<V> split_commas(const V& values) {
     return parts;
 }
 
+// ---- Animations' and transitions' values ---------------------------------
+
+// A <time>, in ms.
+std::optional<double> time_ms(Cursor& c, bool negative) {
+    const ComponentValue* v = c.peek();
+    if (!v || !v->is(T::Dimension)) return std::nullopt;
+    std::u32string unit = lowered(v->token()->value);
+    double n = v->token()->number;
+    if (unit == U"s") n *= 1000;
+    else if (unit != U"ms") return std::nullopt;
+    if (n < 0 && !negative) return std::nullopt;
+    c.next();
+    return n;
+}
+
+// An <easing-function> (CSS Easing 1 sections 2 to 4), but linear().
+std::optional<EasingFunction> easing(Cursor& c) {
+    const ComponentValue* v = c.peek();
+    if (!v) return std::nullopt;
+    auto bezier = [](double x1, double y1, double x2, double y2) {
+        EasingFunction e;
+        e.x1 = x1, e.y1 = y1, e.x2 = x2, e.y2 = y2;
+        return e;
+    };
+    auto stepping = [](int n, EasingFunction::StepPosition p) {
+        EasingFunction e;
+        e.kind = EasingFunction::Kind::Steps;
+        e.steps = n;
+        e.position = p;
+        return e;
+    };
+    using P = EasingFunction::StepPosition;
+    if (v->is(T::Ident)) {
+        static const std::pair<std::u32string_view, std::array<double, 4>> named[] = {
+            {U"linear", {0, 0, 1, 1}}, {U"ease", {0.25, 0.1, 0.25, 1}}, {U"ease-in", {0.42, 0, 1, 1}},
+            {U"ease-out", {0, 0, 0.58, 1}}, {U"ease-in-out", {0.42, 0, 0.58, 1}}};
+        std::u32string k = lowered(v->token()->value);
+        for (const auto& [name, p] : named)
+            if (k == name) {
+                c.next();
+                return bezier(p[0], p[1], p[2], p[3]);
+            }
+        if (k == U"step-start" || k == U"step-end") {
+            c.next();
+            return stepping(1, k == U"step-start" ? P::JumpStart : P::JumpEnd);
+        }
+        return std::nullopt;
+    }
+    const Function* f = v->function();
+    if (!f) return std::nullopt;
+    std::u32string name = lowered(f->name);
+    std::vector<V> args = split_commas(f->value);
+    if (name == U"cubic-bezier" && args.size() == 4) {
+        std::array<double, 4> p;
+        for (int i = 0; i < 4; i++) {
+            Cursor a(args[i]);
+            auto n = number(a, true);
+            if (!n || !a.at_end()) return std::nullopt;
+            p[i] = *n;
+        }
+        // The x values are within [0, 1].
+        if (p[0] < 0 || p[0] > 1 || p[2] < 0 || p[2] > 1) return std::nullopt;
+        c.next();
+        return bezier(p[0], p[1], p[2], p[3]);
+    }
+    if (name == U"steps" && (args.size() == 1 || args.size() == 2)) {
+        Cursor a(args[0]);
+        auto n = integer(a);
+        if (!n || !a.at_end()) return std::nullopt;
+        P position = P::JumpEnd;
+        if (args.size() == 2) {
+            Cursor b(args[1]);
+            auto k = keywords({U"jump-start", U"jump-end", U"jump-none", U"jump-both", U"start", U"end"})(b);
+            if (!k || !b.at_end()) return std::nullopt;
+            auto word = keyword_of(*k);
+            position = word == U"jump-start" || word == U"start" ? P::JumpStart
+                     : word == U"jump-none"                      ? P::JumpNone
+                     : word == U"jump-both"                      ? P::JumpBoth
+                                                                 : P::JumpEnd;
+        }
+        if (*n < 1 || (position == P::JumpNone && *n < 2)) return std::nullopt;
+        c.next();
+        return stepping(static_cast<int>(*n), position);
+    }
+    return std::nullopt;
+}
+
+// An animation's name: none, or a <keyframes-name>.
+std::optional<std::u32string> keyframes_name(Cursor& c) {
+    const ComponentValue* v = c.peek();
+    if (!v) return std::nullopt;
+    if (v->is(T::String)) {
+        c.next();
+        return v->token()->value;
+    }
+    if (!v->is(T::Ident)) return std::nullopt;
+    std::u32string k = lowered(v->token()->value);
+    if (k == U"initial" || k == U"inherit" || k == U"unset" || k == U"default" || k == U"revert" || k == U"revert-layer")
+        return std::nullopt;
+    c.next();
+    return k == U"none" ? U"none" : v->token()->value;
+}
+
+std::optional<double> iteration_count(Cursor& c) {
+    if (keywords({U"infinite"})(c)) return std::numeric_limits<double>::infinity();
+    return number(c);
+}
+
+std::optional<AnimationDirection> direction(Cursor& c) {
+    auto k = keywords({U"normal", U"reverse", U"alternate", U"alternate-reverse"})(c);
+    if (!k) return std::nullopt;
+    auto w = keyword_of(*k);
+    return w == U"reverse" ? AnimationDirection::Reverse : w == U"alternate" ? AnimationDirection::Alternate
+         : w == U"alternate-reverse" ? AnimationDirection::AlternateReverse : AnimationDirection::Normal;
+}
+
+std::optional<AnimationFillMode> fill_mode(Cursor& c) {
+    auto k = keywords({U"none", U"forwards", U"backwards", U"both"})(c);
+    if (!k) return std::nullopt;
+    auto w = keyword_of(*k);
+    return w == U"forwards" ? AnimationFillMode::Forwards : w == U"backwards" ? AnimationFillMode::Backwards
+         : w == U"both" ? AnimationFillMode::Both : AnimationFillMode::None;
+}
+
+std::optional<bool> play_state_paused(Cursor& c) {
+    auto k = keywords({U"running", U"paused"})(c);
+    if (!k) return std::nullopt;
+    return keyword_of(*k) == U"paused";
+}
+
+// A transition-property item: none, all, or any other <custom-ident>,
+// lowercased as property names match ignoring case.
+std::optional<std::u32string> transition_property(Cursor& c) {
+    const ComponentValue* v = c.peek();
+    if (!v || !v->is(T::Ident)) return std::nullopt;
+    std::u32string k = lowered(v->token()->value);
+    if (k == U"initial" || k == U"inherit" || k == U"unset" || k == U"default" || k == U"revert" || k == U"revert-layer")
+        return std::nullopt;
+    c.next();
+    return k;
+}
+
+// A comma-separated list of one item each, parsed by `item`.
+template <typename T>
+std::optional<std::vector<T>> item_list(const V& values, const std::function<std::optional<T>(Cursor&)>& item) {
+    std::vector<T> out;
+    for (const V& part : split_commas(values)) {
+        Cursor c(part);
+        auto v = item(c);
+        if (!v || !c.at_end()) return std::nullopt;
+        out.push_back(*v);
+    }
+    return out;
+}
+
 // ---- Paint effects' values -------------------------------------------
 // Each takes the element's font size and context, to compute lengths;
 // with none, it only checks the grammar.
@@ -1445,6 +1600,32 @@ std::vector<Property> build_table() {
                      },
                      copy});
     };
+    // CSS Animations 1 and CSS Transitions 1: each a comma-separated
+    // list, kept as tokens and parsed again when computing.
+    auto list = [&]<typename T>(std::u32string name, std::u32string initial,
+                                std::function<std::optional<T>(Cursor&)> item, std::vector<T> ComputedStyle::*field) {
+        raw(name, false, initial, [item](const V& v) { return item_list<T>(v, item).has_value(); },
+            [item, field](const V& v, ComputedStyle& s, Lengths) { s.*field = *item_list<T>(v, item); },
+            [field](ComputedStyle& s, const ComputedStyle& p) { s.*field = p.*field; });
+    };
+    using Times = std::function<std::optional<double>(Cursor&)>;
+    using Easings = std::function<std::optional<EasingFunction>(Cursor&)>;
+    using Names = std::function<std::optional<std::u32string>(Cursor&)>;
+    list(U"animation-name", U"none", Names(keyframes_name), &ComputedStyle::animation_name);
+    list(U"animation-duration", U"0s", Times([](Cursor& c) { return time_ms(c, false); }), &ComputedStyle::animation_duration);
+    list(U"animation-timing-function", U"ease", Easings(easing), &ComputedStyle::animation_timing_function);
+    list(U"animation-delay", U"0s", Times([](Cursor& c) { return time_ms(c, true); }), &ComputedStyle::animation_delay);
+    list(U"animation-iteration-count", U"1", Times(iteration_count), &ComputedStyle::animation_iteration_count);
+    list(U"animation-direction", U"normal", std::function<std::optional<AnimationDirection>(Cursor&)>(direction),
+         &ComputedStyle::animation_direction);
+    list(U"animation-fill-mode", U"none", std::function<std::optional<AnimationFillMode>(Cursor&)>(fill_mode),
+         &ComputedStyle::animation_fill_mode);
+    list(U"animation-play-state", U"running", std::function<std::optional<bool>(Cursor&)>(play_state_paused),
+         &ComputedStyle::animation_paused);
+    list(U"transition-property", U"all", Names(transition_property), &ComputedStyle::transition_property);
+    list(U"transition-duration", U"0s", Times([](Cursor& c) { return time_ms(c, false); }), &ComputedStyle::transition_duration);
+    list(U"transition-timing-function", U"ease", Easings(easing), &ComputedStyle::transition_timing_function);
+    list(U"transition-delay", U"0s", Times([](Cursor& c) { return time_ms(c, true); }), &ComputedStyle::transition_delay);
     raw(U"box-shadow", false, U"none", [](const V& v) { return parse_shadows(v, {}).has_value(); },
         [](const V& v, ComputedStyle& s, Lengths l) { s.box_shadow = *parse_shadows(v, l); },
         [](ComputedStyle& s, const ComputedStyle& p) { s.box_shadow = p.box_shadow; });
@@ -2393,6 +2574,82 @@ const std::unordered_map<std::u32string, Shorthand>& shorthands() {
                             return out;
                         }};
 
+        // animation and transition (CSS Animations 1 section 4.9, CSS
+        // Transitions 1 section 2.5): each item's parts in any order, the
+        // first time its duration and the second its delay; a keyword
+        // another part takes isn't a name. Each longhand gets its part
+        // of each item, or its initial value.
+        auto items = [](Cursor& c, const std::vector<std::u32string>& names,
+                        const std::vector<std::u32string_view>& initials,
+                        const std::function<int(Cursor&, std::vector<bool>&)>& part) -> std::optional<Longhands> {
+            static const V comma = parse_component_values(U",");
+            std::vector<V> lists(names.size());
+            auto parts = split_commas(c.rest());
+            for (const V& item : parts) {
+                Cursor i(item);
+                std::vector<V> got(names.size());
+                std::vector<bool> seen(names.size(), false);
+                while (!i.at_end()) {
+                    size_t from = i.save();
+                    int which = part(i, seen);
+                    if (which < 0) return std::nullopt;
+                    seen[which] = true;
+                    got[which] = V(item.begin() + from, item.begin() + i.save());
+                }
+                for (size_t n = 0; n < names.size(); n++) {
+                    if (!lists[n].empty()) lists[n].push_back(comma[0]);
+                    V value = seen[n] ? got[n] : parse_component_values(initials[n]);
+                    lists[n].insert(lists[n].end(), value.begin(), value.end());
+                }
+            }
+            Longhands out;
+            for (size_t n = 0; n < names.size(); n++) out.push_back({id(names[n]), Raw{lists[n]}});
+            return out;
+        };
+        {
+            std::vector<std::u32string> names{U"animation-duration", U"animation-timing-function", U"animation-delay",
+                                              U"animation-iteration-count", U"animation-direction",
+                                              U"animation-fill-mode", U"animation-play-state", U"animation-name"};
+            m[U"animation"] = {ids_of(names), [=](Cursor& c) {
+                return items(c, names, {U"0s", U"ease", U"0s", U"1", U"normal", U"none", U"running", U"none"},
+                             [](Cursor& i, std::vector<bool>& seen) -> int {
+                                 if (!seen[0] || !seen[2]) {
+                                     if (time_ms(i, !seen[0] ? false : true)) return !seen[0] ? 0 : 2;
+                                     // A negative first time is no duration.
+                                     if (!seen[0] && !seen[2] && time_ms(i, true)) return -1;
+                                 }
+                                 if (!seen[1] && easing(i)) return 1;
+                                 if (!seen[3] && iteration_count(i)) return 3;
+                                 if (!seen[4] && direction(i)) return 4;
+                                 if (!seen[5] && fill_mode(i)) return 5;
+                                 if (!seen[6] && play_state_paused(i)) return 6;
+                                 if (!seen[7] && keyframes_name(i)) return 7;
+                                 return -1;
+                             });
+            }};
+        }
+        {
+            std::vector<std::u32string> names{U"transition-property", U"transition-duration",
+                                              U"transition-timing-function", U"transition-delay"};
+            m[U"transition"] = {ids_of(names), [=](Cursor& c) -> std::optional<Longhands> {
+                auto out = items(c, names, {U"all", U"0s", U"ease", U"0s"}, [](Cursor& i, std::vector<bool>& seen) -> int {
+                    if (!seen[1] || !seen[3]) {
+                        if (time_ms(i, !seen[1] ? false : true)) return !seen[1] ? 1 : 3;
+                        if (!seen[1] && !seen[3] && time_ms(i, true)) return -1;
+                    }
+                    if (!seen[2] && easing(i)) return 2;
+                    if (!seen[0] && transition_property(i)) return 0;
+                    return -1;
+                });
+                // none only as the one item.
+                if (out) {
+                    const auto& props = std::get<Raw>(out->front().second).values;
+                    auto list = item_list<std::u32string>(props, transition_property);
+                    if (list && list->size() > 1 && std::count(list->begin(), list->end(), U"none")) return std::nullopt;
+                }
+                return out;
+            }};
+        }
         // background (CSS Backgrounds 3 section 3.10): layers of an
         // image, a position with perhaps "/ size", and the repeat,
         // attachment and boxes, read past as there's no longhand for
@@ -2761,6 +3018,13 @@ std::optional<Rgba> parse_color(std::u32string_view text) {
     const ComponentValue* v = c.next();
     if (!v || !c.at_end()) return std::nullopt;
     return parse_color(*v);
+}
+
+std::optional<EasingFunction> parse_easing(const V& value) {
+    Cursor c(value);
+    auto e = easing(c);
+    if (!e || !c.at_end()) return std::nullopt;
+    return e;
 }
 
 std::vector<PropertyId> longhands_of(std::u32string_view name) {

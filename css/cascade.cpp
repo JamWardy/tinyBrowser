@@ -204,7 +204,7 @@ public:
         : sheets_(sheets), vw_(media.width), vh_(media.height), media_(media), root_font_size_(root_font_size) {}
 
     std::unique_ptr<ComputedStyle> compute(const dom::Element& element, const ComputedStyle& parent,
-                                           std::u32string_view pseudo) {
+                                           std::u32string_view pseudo, std::vector<bool>* important) {
         auto style = std::make_unique<ComputedStyle>();
         std::vector<Matched> matched = match(element, pseudo);
         // A pseudo-element no rule styles has no style, and no box.
@@ -238,6 +238,7 @@ public:
             const Matched* m = winner[id];
             if (m && m->declaration->kind == CascadeDeclaration::Kind::Revert)
                 m = m->origin == Origin::Author ? ua_winner[id] : nullptr;
+            if (important) important->push_back(m && m->declaration->important);
             if (!m || !apply_declaration(id, *m->declaration, *style, context)) {
                 // No value from the cascade, or one invalid at
                 // computed-value time: inherited or initial.
@@ -415,8 +416,80 @@ std::vector<CascadeDeclaration> prepare(const std::vector<Declaration>& declarat
     return out;
 }
 
+namespace {
+
+// Its name, a <custom-ident> or string; and each keyframe block whose
+// selectors are all from, to or percentages from 0% to 100%.
+std::optional<KeyframesRule> parse_keyframes(const Rule& rule) {
+    KeyframesRule out;
+    const ComponentValue* name = nullptr;
+    for (const auto& v : rule.prelude) {
+        if (v.is_whitespace()) continue;
+        if (name) return std::nullopt;
+        name = &v;
+    }
+    if (!name || !rule.has_block) return std::nullopt;
+    if (name->is(T::String)) {
+        out.name = name->token()->value;
+    } else if (name->is(T::Ident)) {
+        const Token& t = *name->token();
+        if (t.is_ident(U"none") || t.is_ident(U"initial") || t.is_ident(U"inherit") || t.is_ident(U"unset") ||
+            t.is_ident(U"default") || t.is_ident(U"revert") || t.is_ident(U"revert-layer"))
+            return std::nullopt;
+        out.name = t.value;
+    } else {
+        return std::nullopt;
+    }
+    for (const Rule& block : rule.rules) {
+        if (!block.at_keyword.empty()) continue;
+        std::vector<double> offsets;
+        bool valid = true, expect = true;
+        for (const auto& v : block.prelude) {
+            if (v.is_whitespace()) continue;
+            if (v.is(T::Comma) && !expect) {
+                expect = true;
+                continue;
+            }
+            const Token* t = v.token();
+            if (!expect || !t) valid = false;
+            else if (t->is_ident(U"from")) offsets.push_back(0);
+            else if (t->is_ident(U"to")) offsets.push_back(1);
+            else if (t->is(T::Percentage) && t->number >= 0 && t->number <= 100) offsets.push_back(t->number / 100);
+            else valid = false;
+            expect = false;
+        }
+        if (!valid || expect || offsets.empty()) continue;
+        Keyframe frame{0, std::nullopt, {}};
+        for (CascadeDeclaration& d : prepare(block.declarations)) {
+            if (d.important) continue;
+            std::u32string name = d.name;
+            for (char32_t& c : name)
+                if (c >= 'A' && c <= 'Z') c += 0x20;
+            if (name.starts_with(U"animation")) {
+                if (name == U"animation-timing-function" && d.kind == CascadeDeclaration::Kind::Parsed)
+                    frame.easing = parse_easing(std::get<Raw>(d.values[0].second).values);
+                continue;
+            }
+            frame.declarations.push_back(std::move(d));
+        }
+        for (double offset : offsets) {
+            frame.offset = offset;
+            out.keyframes.push_back(frame);
+        }
+    }
+    std::stable_sort(out.keyframes.begin(), out.keyframes.end(),
+                     [](const Keyframe& a, const Keyframe& b) { return a.offset < b.offset; });
+    return out;
+}
+
+}  // namespace
+
+bool apply_declaration(PropertyId id, const CascadeDeclaration& d, ComputedStyle& style, const ComputeContext& context) {
+    return apply_declared(id, d, style, context, nullptr);
+}
+
 StyleSheet make_style_sheet(std::u32string_view text, Origin origin) {
-    StyleSheet sheet{origin, {}, {}, {}};
+    StyleSheet sheet{origin, {}, {}, {}, {}};
     // Style rules, those in @media rules (nested ones too) with their
     // conditions.
     std::function<void(const std::vector<Rule>&, const std::vector<std::shared_ptr<const MediaQueryList>>&)> add =
@@ -432,6 +505,13 @@ StyleSheet make_style_sheet(std::u32string_view text, Origin origin) {
                     auto inner = media;
                     inner.push_back(parse_media_query_list(rule.prelude));
                     add(rule.rules, inner);
+                    continue;
+                }
+                if (rule.at_keyword == U"keyframes" || rule.at_keyword == U"-webkit-keyframes") {
+                    if (auto k = parse_keyframes(rule)) {
+                        k->media = media;
+                        sheet.keyframes.push_back(std::move(*k));
+                    }
                     continue;
                 }
                 if (!rule.at_keyword.empty()) continue;
@@ -454,8 +534,8 @@ const StyleSheet& user_agent_style_sheet() {
 std::unique_ptr<ComputedStyle> compute_style(const dom::Element& element, const ComputedStyle& parent,
                                              const std::vector<const StyleSheet*>& author_sheets,
                                              double root_font_size, const MediaValues& media,
-                                             std::u32string_view pseudo) {
-    return Cascade(author_sheets, root_font_size, media).compute(element, parent, pseudo);
+                                             std::u32string_view pseudo, std::vector<bool>* important) {
+    return Cascade(author_sheets, root_font_size, media).compute(element, parent, pseudo, important);
 }
 
 }  // namespace css

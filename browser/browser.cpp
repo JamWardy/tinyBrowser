@@ -496,6 +496,8 @@ private:
         ipc::bind(*renderer_->channel, *this);
         renderer_->remote.Resize(width_, height_);
         renderer_->remote.ReducedMotion(platform::prefers_reduced_motion());
+        auto [locale, zone] = platform::system_locale_and_time_zone();
+        renderer_->remote.SetLocale(locale, zone);
     }
 
     // A renderer's request must be from its own site. A navigation may

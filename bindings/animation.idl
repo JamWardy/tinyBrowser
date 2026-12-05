@@ -1,0 +1,30 @@
+// CSS Animations 1's AnimationEvent and CSS Transitions 1's
+// TransitionEvent.
+
+dictionary AnimationEventInit : EventInit {
+  DOMString animationName = "";
+  double elapsedTime = 0.0;
+  DOMString pseudoElement = "";
+};
+
+[Impl=bindings::Event]
+interface AnimationEvent : Event {
+  constructor(DOMString type, optional AnimationEventInit animationEventInitDict = {});
+  readonly attribute DOMString animationName;
+  readonly attribute double elapsedTime;
+  readonly attribute DOMString pseudoElement;
+};
+
+dictionary TransitionEventInit : EventInit {
+  DOMString propertyName = "";
+  double elapsedTime = 0.0;
+  DOMString pseudoElement = "";
+};
+
+[Impl=bindings::Event]
+interface TransitionEvent : Event {
+  constructor(DOMString type, optional TransitionEventInit transitionEventInitDict = {});
+  readonly attribute DOMString propertyName;
+  readonly attribute double elapsedTime;
+  readonly attribute DOMString pseudoElement;
+};

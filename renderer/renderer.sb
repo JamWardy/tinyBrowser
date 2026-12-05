@@ -11,6 +11,9 @@
     (subpath "/usr/share")
     (subpath "/Library/Fonts")
     (subpath (string-append (param "HOME") "/Library/Fonts")))
+; The time zone files, which /usr/share/zoneinfo links to, for Date's
+; local time and Intl's time zones.
+(allow file-read* (subpath "/private/var/db/timezone"))
 (allow file-read-metadata)
 (allow mach-lookup
     (global-name "com.apple.fonts")

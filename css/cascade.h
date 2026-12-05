@@ -40,9 +40,25 @@ struct StyleRule {
     std::vector<std::shared_ptr<const MediaQueryList>> media;
 };
 
+// An @keyframes rule (CSS Animations 1 section 3): its keyframes by
+// offset, those at the same offset in the order written, each with its
+// declarations (!important ones and animation-* dropped) and the easing
+// to the next, if it gives one.
+struct Keyframe {
+    double offset;
+    std::optional<EasingFunction> easing;
+    std::vector<CascadeDeclaration> declarations;
+};
+struct KeyframesRule {
+    std::u32string name;
+    std::vector<Keyframe> keyframes;
+    std::vector<std::shared_ptr<const MediaQueryList>> media;
+};
+
 struct StyleSheet {
     Origin origin;
     std::vector<StyleRule> rules;
+    std::vector<KeyframesRule> keyframes;
     std::vector<FontFaceRule> font_faces;
     // What its url()s are relative to: the sheet's own URL, or its
     // document's for a style element. Set by whoever loads it.
@@ -62,9 +78,15 @@ using StyleMap = std::unordered_map<const dom::Element*, std::unique_ptr<Compute
 // parent is an initial style. With `pseudo`, the style of that
 // pseudo-element of it, from the style sheets' rules for it alone, or
 // null if none applies.
+// With `important`, which properties an !important declaration set.
 std::unique_ptr<ComputedStyle> compute_style(const dom::Element& element, const ComputedStyle& parent,
                                              const std::vector<const StyleSheet*>& author_sheets,
                                              double root_font_size, const MediaValues& media,
-                                             std::u32string_view pseudo = {});
+                                             std::u32string_view pseudo = {}, std::vector<bool>* important = nullptr);
+
+// Sets one longhand from a declaration, its var()s substituted from the
+// style's custom properties; false if it gives no value (unset, revert,
+// or invalid at computed-value time).
+bool apply_declaration(PropertyId id, const CascadeDeclaration& d, ComputedStyle& style, const ComputeContext& context);
 
 }  // namespace css

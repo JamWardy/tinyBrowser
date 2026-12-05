@@ -61,6 +61,10 @@ public:
     enum class Pending { None, Fetch, Lazy } pending = Pending::None;
     // Each update counts up; replies to older ones are dropped.
     int generation = 0;
+    // An animated image's frame shown, and when (in ms on the
+    // renderer's clock) it started playing, once it has.
+    size_t frame = 0;
+    std::optional<double> animation_start;
 
     void attribute_changed(const std::u32string& name) override;
     // Runs "update the image data", if the document has scripts to.
@@ -84,5 +88,8 @@ public:
 paint::ImageId next_image_id();
 const platform::DecodedImage* pixels(paint::ImageId id);
 std::shared_ptr<const Decoded> keep(platform::DecodedFrames image);
+// The frame an animation that started `elapsed` ms ago shows, and how
+// long until the next; none once it's done.
+std::pair<size_t, std::optional<double>> frame_at(const Decoded& decoded, double elapsed);
 
 }  // namespace images

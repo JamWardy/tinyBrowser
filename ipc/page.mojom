@@ -272,6 +272,9 @@ interface Renderer {
     Resize(double width, double height);
     // macOS's Reduce motion, for prefers-reduced-motion.
     ReducedMotion(bool reduce);
+    // The user's locale (BCP 47) and time zone (IANA), for dates, which
+    // the sandboxed renderer can't read itself.
+    SetLocale(string locale, string time_zone);
     Scrolled(double y);
 
     MouseDown(double x, double y, int32 clicks, bool shift);

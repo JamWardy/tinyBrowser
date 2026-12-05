@@ -22,15 +22,15 @@ SRCS = main.cpp \
        js/lexer.cpp js/parser.cpp js/value.cpp js/object.cpp js/runtime.cpp \
        js/bytecode.cpp js/scopes.cpp js/compiler.cpp js/interpreter.cpp js/modules.cpp js/regexp.cpp \
        js/builtins/core.cpp js/builtins/number.cpp js/builtins/string.cpp js/builtins/array.cpp \
-       js/builtins/collections.cpp js/builtins/promise.cpp js/builtins/json.cpp js/builtins/date.cpp \
+       js/builtins/collections.cpp js/builtins/promise.cpp js/builtins/json.cpp js/builtins/date.cpp js/builtins/intl.cpp \
        js/builtins/regexp.cpp \
        bindings/support.cpp bindings/script_host.cpp bindings/events.cpp bindings/dom_impl.cpp bindings/html_impl.cpp \
-       bindings/window.cpp bindings/blob.cpp bindings/images.cpp bindings/dialogs.cpp bindings/drag.cpp build/bindings/generated.cpp \
+       bindings/window.cpp bindings/blob.cpp bindings/images.cpp bindings/dialogs.cpp bindings/drag.cpp bindings/intersection.cpp build/bindings/generated.cpp \
        css/tokeniser.cpp css/parser.cpp css/selectors.cpp css/properties.cpp \
-       css/cascade.cpp css/media.cpp css/style_engine.cpp css/hints.cpp css/grid_values.cpp \
+       css/cascade.cpp css/media.cpp css/style_engine.cpp css/hints.cpp css/grid_values.cpp css/interpolation.cpp css/animations.cpp \
        fonts/font_faces.cpp layout/box_tree.cpp layout/layout.cpp layout/flex.cpp layout/grid.cpp layout/table.cpp layout/replaced.cpp layout/hit_test.cpp layout/positioned.cpp layout/stacking.cpp layout/svg.cpp \
        paint/paint.cpp
-MMSRCS = platform/text.mm platform/draw.mm platform/window.mm platform/image.mm
+MMSRCS = platform/text.mm platform/draw.mm platform/window.mm platform/image.mm platform/datetime.mm
 
 # Objects and .d files go in build/, in the same folders as their sources.
 OBJS = $(SRCS:%.cpp=build/%.o) $(MMSRCS:%.mm=build/%.o)

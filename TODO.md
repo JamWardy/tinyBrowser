@@ -412,11 +412,11 @@ Described in `DESIGN.md`'s [The URL box](DESIGN.md#the-url-box):
 - [x] Design it in `DESIGN.md`, after reading CSS Animations 1, CSS
       Transitions 1, Intersection Observer and ECMA-402's
       `DateTimeFormat`
-- [ ] `@keyframes`, `animation` and `transition`, run on frames
-- [ ] Animated GIFs, played on the same frames
-- [ ] `IntersectionObserver`
-- [ ] `Intl.DateTimeFormat` on CoreFoundation's date formatter, and
+- [x] `@keyframes`, `animation` and `transition`, run on frames
+- [x] Animated GIFs, played on the same frames
+- [x] `IntersectionObserver`
+- [x] `Intl.DateTimeFormat` on CoreFoundation's date formatter, and
       `toLocaleDateString`, `toLocaleTimeString` and `toLocaleString`
       calling it, as ECMA-402 says
-- [ ] Try it by hand: the shop's shimmer, drawer and toasts; infinite
+- [x] Try it by hand: the shop's shimmer, drawer and toasts; infinite
       scroll on search; dates on orders and reviews
