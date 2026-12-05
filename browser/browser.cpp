@@ -1,5 +1,12 @@
 #include "browser/browser.h"
 
+#include <fstream>
+#include <iterator>
+#include <sys/stat.h>
+
+#include "util/utf8.h"
+#include "util/uuid.h"
+
 #include <mach-o/dyld.h>
 #include <signal.h>
 #include <spawn.h>
@@ -136,6 +143,20 @@ public:
     void mouse_exited() override {
         if (renderer_) renderer_->remote.MouseExited();
     }
+    void drag_over(double x, double y, bool from_page, bool has_files, unsigned allowed) override {
+        if (!renderer_) return;
+        renderer_->remote.DragOver(x, y, from_page, has_files, allowed,
+                                   [](uint32_t operation) { platform::set_drag_operation(operation); });
+    }
+    void drag_exited() override {
+        if (renderer_) renderer_->remote.DragExited();
+    }
+    void drop(double x, double y, std::vector<std::string> paths) override {
+        if (renderer_) renderer_->remote.Drop(x, y, read_files(paths), [](bool) {});
+    }
+    void drag_ended(unsigned operation) override {
+        if (renderer_) renderer_->remote.DragSourceEnded(operation);
+    }
     void wheel(double x, double y, double dy, std::function<void()> scroll_window) override {
         if (!renderer_) return scroll_window();
         renderer_->remote.Wheel(x, y, dy, [scroll_window](bool handled) {
@@ -234,6 +255,59 @@ public:
                 image->image = it->second;
             }
         }
+    }
+
+    // ---- Files and drags (HTML 4.10.5.1.18 and 6.11) ----
+
+    // Files read here and registered as the renderer's blobs, as Chrome's
+    // browser reads the files a page is given; a renderer never opens
+    // files itself.
+    std::vector<ipc::ChosenFile> read_files(const std::vector<std::string>& paths) {
+        auto to_u16 = [](const std::string& utf8) {
+            std::u16string out;
+            for (char32_t c : util::utf8_decode(utf8)) {
+                if (c < 0x10000) {
+                    out += static_cast<char16_t>(c);
+                } else {
+                    out += static_cast<char16_t>(0xD800 + ((c - 0x10000) >> 10));
+                    out += static_cast<char16_t>(0xDC00 + ((c - 0x10000) & 0x3FF));
+                }
+            }
+            return out;
+        };
+        std::vector<ipc::ChosenFile> out;
+        for (const std::string& path : paths) {
+            std::ifstream in(path, std::ios::binary);
+            if (!in) continue;
+            std::string data((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            struct stat info {};
+            double modified = stat(path.c_str(), &info) == 0
+                                  ? info.st_mtimespec.tv_sec * 1000.0 + info.st_mtimespec.tv_nsec / 1e6
+                                  : 0;
+            std::string name = path.substr(path.rfind('/') + 1);
+            std::string type = platform::mime_type_for(path);
+            std::string uuid = util::random_uuid();
+            uint64_t size = data.size();
+            blobs_.register_blob(renderer_->pid, uuid, type, {ipc::BlobBytes{std::move(data)}});
+            out.push_back({uuid, to_u16(name), to_u16(type), size, modified});
+        }
+        return out;
+    }
+
+    void ChooseFiles(bool multiple, std::vector<std::u16string> accept,
+                     std::function<void(std::vector<ipc::ChosenFile>)> reply) override {
+        pid_t pid = renderer_->pid;
+        platform::choose_files(multiple, accept, [this, pid, reply](std::vector<std::string> paths) {
+            if (!renderer_ || renderer_->pid != pid) return;
+            reply(read_files(paths));
+        });
+    }
+
+    void StartDrag(std::vector<paint::Command> image, std::vector<ipc::WebFont> web_fonts, std::vector<ipc::Font> fonts,
+                   std::vector<ipc::Image> images, paint::Rect bounds, double x, double y, uint32_t allowed) override {
+        take_resources(web_fonts, fonts, images, false);
+        map_ids(image);
+        platform::start_drag(image, bounds, x, y, allowed);
     }
 
     void SetTitle(std::string title) override { platform::set_title(title); }

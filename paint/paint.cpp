@@ -542,6 +542,15 @@ const BlockBox* body_box(const BlockBox& root) {
 
 }  // namespace
 
+DisplayList paint_box(const BlockBox& box) {
+    g_editing = nullptr;
+    g_skip_background = nullptr;
+    DisplayList list;
+    if (layout::creates_stacking_context(box)) paint_context(box, list);
+    else paint_atomically(box, page_point(box), list);
+    return list;
+}
+
 DisplayList paint_tree(const BlockBox& root, double viewport_width, double viewport_height,
                        const EditingPaint* editing) {
     g_editing = editing;

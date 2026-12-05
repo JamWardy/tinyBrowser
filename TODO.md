@@ -399,12 +399,12 @@ Described in `DESIGN.md`'s [The URL box](DESIGN.md#the-url-box):
 
 - [x] Design it in `DESIGN.md`, after reading the HTML spec's file
       inputs and drag and drop
-- [ ] `<input type=file>`: the browser process's file picker, the
+- [x] `<input type=file>`: the browser process's file picker, the
       files read there and sent to the renderer, and `FileList`
-- [ ] The drag-and-drop model: `draggable`, `dragstart`, `dragover`,
+- [x] The drag-and-drop model: `draggable`, `dragstart`, `dragover`,
       `dragleave`, `drop` and `dragend`, and `DataTransfer`
-- [ ] Files dropped on the window from Finder
-- [ ] Try it by hand: adding, dropping and reordering photos on Sell
+- [x] Files dropped on the window from Finder
+- [x] Try it by hand: adding, dropping and reordering photos on Sell
       and Your listings
 
 ## Stage 22: animations, IntersectionObserver and dates

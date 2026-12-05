@@ -111,7 +111,9 @@ private:
     dom::Text* text_ = nullptr;
 };
 
-enum class InputType { Text, Search, Tel, Url, Email, Password, Number, Checkbox, Radio, Hidden, Submit, Reset, Button };
+enum class InputType {
+    Text, Search, Tel, Url, Email, Password, Number, Checkbox, Radio, Hidden, Submit, Reset, Button, File,
+};
 
 class InputElement : public TextControl {
 public:
@@ -144,8 +146,19 @@ public:
     // The value sanitisation algorithm for this input's type.
     std::u32string sanitise(std::u32string value) const;
 
+    // A file input's selected files' names (HTML 4.10.5.1.18), for its
+    // label and value; the File objects are the bindings'. Each new
+    // list counts up, so the bindings know when theirs is stale.
+    const std::vector<std::u32string>& file_names() const { return file_names_; }
+    int files_generation() const { return files_generation_; }
+    void set_file_names(std::vector<std::u32string> names);
+
 private:
+    void update_file_label();
     InputType type_ = InputType::Text;
+    std::vector<std::u32string> file_names_;
+    int files_generation_ = 0;
+    dom::Text* file_label_ = nullptr;
     bool checked_ = false;
     bool dirty_checkedness_ = false;
 };

@@ -118,10 +118,34 @@ public:
     virtual void reload() = 0;
     // Enter in the URL box: false if the text isn't a URL, even fixed up.
     virtual bool open_typed(const std::string& text) = 0;
+
+    // Something dragged over the page, at a point on it: from the page's
+    // own drag, or from elsewhere with files or without; the operations
+    // its source allows (NSDragOperation's bits). The answer comes later,
+    // through set_drag_operation.
+    virtual void drag_over(double x, double y, bool from_page, bool has_files, unsigned allowed) = 0;
+    virtual void drag_exited() = 0;
+    // Dropped: the paths of the files dropped from elsewhere.
+    virtual void drop(double x, double y, std::vector<std::string> paths) = 0;
+    // The page's own drag ended, with the operation the target did.
+    virtual void drag_ended(unsigned operation) = 0;
 };
 
 // Opens the window on page and runs until the user quits.
 void run(WindowClient& client);
+// A file picker for a file input, as a sheet on the window: the paths
+// chosen, or none if it was cancelled. accept is the input's tokens
+// (MIME types, image/* and the like, and .extensions).
+void choose_files(bool multiple, const std::vector<std::u16string>& accept,
+                  std::function<void(std::vector<std::string>)> done);
+// Starts a drag from the page, as the last mouse event goes: its image
+// drawn from a display list in bounds, the pointer at (x, y) on the page.
+void start_drag(const paint::DisplayList& image, paint::Rect bounds, double x, double y, unsigned allowed);
+// The page's answer to the latest drag_over, which macOS is told next.
+void set_drag_operation(unsigned operation);
+// A file's MIME type, from its extension, or empty.
+std::string mime_type_for(const std::string& path);
+
 // Whether macOS's Reduce motion is on.
 bool prefers_reduced_motion();
 

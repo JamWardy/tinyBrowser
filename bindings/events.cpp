@@ -131,6 +131,7 @@ void Event::trace(js::Tracer& t) {
     t.mark(promise);
     t.mark(reason);
     if (form_data && form_data->wrapper) t.mark(form_data->wrapper);
+    if (data_transfer && data_transfer->wrapper) t.mark(data_transfer->wrapper);
 }
 
 Event* make_event(const InterfaceInfo* info, const std::u16string& type, bool bubbles, bool cancelable) {

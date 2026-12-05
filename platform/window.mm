@@ -3,6 +3,8 @@
 // going back and reloading.
 
 #import <Cocoa/Cocoa.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#import <objc/runtime.h>
 
 #include "platform/platform.h"
 #include "platform/internal.h"
@@ -27,7 +29,7 @@ NSString* to_ns(const std::u32string& s) { return [NSString stringWithUTF8String
 // so the system's key bindings turn keys into text and commands. There's
 // no marked text: a dead key's accent isn't shown until its letter is
 // typed.
-@interface PageView : NSView <NSTextInputClient>
+@interface PageView : NSView <NSTextInputClient, NSDraggingSource>
 - (void)pageChanged;
 - (void)pageUpdated;
 - (void)scrollIntoViewFrom:(double)top to:(double)bottom;
@@ -42,6 +44,63 @@ static UrlBox* g_url_box = nil;
 
 @implementation PageView {
     double scroll_;
+@public
+    // The last mouse event, which a drag the page starts begins from.
+    NSEvent* last_mouse_;
+    // What the page last answered for a drag over it.
+    NSDragOperation drag_operation_;
+}
+
+// ---- Drags onto the page (NSDraggingDestination) ----
+
+// The page's own drags carry this type, so they're known as its own.
+static NSPasteboardType const kPageDragType = @"com.tinybrowser.page-drag";
+// A page drag's session keeps the operations it allows under this.
+static char kAllowedKey;
+
+- (BOOL)dragHasFiles:(id<NSDraggingInfo>)info {
+    return [info.draggingPasteboard canReadObjectForClasses:@[ NSURL.class ]
+                                                    options:@{NSPasteboardURLReadingFileURLsOnlyKey : @YES}];
+}
+
+- (NSDragOperation)dragUpdate:(id<NSDraggingInfo>)info {
+    NSPoint p = [self convertPoint:info.draggingLocation fromView:nil];
+    bool from_page = [info.draggingPasteboard.types containsObject:kPageDragType];
+    g_client->drag_over(p.x, p.y + scroll_, from_page, [self dragHasFiles:info], info.draggingSourceOperationMask);
+    // macOS wants an answer now; the page's comes back later, as Chrome
+    // answers with the last one it had.
+    return drag_operation_;
+}
+
+- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)info {
+    drag_operation_ = NSDragOperationNone;
+    return [self dragUpdate:info];
+}
+- (NSDragOperation)draggingUpdated:(id<NSDraggingInfo>)info { return [self dragUpdate:info]; }
+- (void)draggingExited:(id<NSDraggingInfo>)info { g_client->drag_exited(); }
+
+- (BOOL)performDragOperation:(id<NSDraggingInfo>)info {
+    NSPoint p = [self convertPoint:info.draggingLocation fromView:nil];
+    std::vector<std::string> paths;
+    NSArray<NSURL*>* urls = [info.draggingPasteboard readObjectsForClasses:@[ NSURL.class ]
+                                                                   options:@{NSPasteboardURLReadingFileURLsOnlyKey : @YES}];
+    for (NSURL* url in urls) paths.push_back(url.path.UTF8String);
+    g_client->drop(p.x, p.y + scroll_, std::move(paths));
+    return drag_operation_ != NSDragOperationNone;
+}
+
+// ---- Drags from the page (NSDraggingSource) ----
+
+- (NSDragOperation)draggingSession:(NSDraggingSession*)session
+    sourceOperationMaskForDraggingContext:(NSDraggingContext)context {
+    NSNumber* allowed = objc_getAssociatedObject(session, &kAllowedKey);
+    return static_cast<NSDragOperation>(allowed.unsignedIntegerValue);
+}
+
+- (void)draggingSession:(NSDraggingSession*)session
+           endedAtPoint:(NSPoint)point
+              operation:(NSDragOperation)operation {
+    g_client->drag_ended(static_cast<unsigned>(operation));
 }
 
 // Top-left origin, as the page's coordinates have.
@@ -118,12 +177,14 @@ static UrlBox* g_url_box = nil;
 }
 
 - (void)mouseDown:(NSEvent*)event {
+    last_mouse_ = event;
     NSPoint p = [self pagePoint:event];
     g_client->mouse_down(p.x, p.y, static_cast<int>(event.clickCount),
                        (event.modifierFlags & NSEventModifierFlagShift) != 0);
 }
 
 - (void)mouseDragged:(NSEvent*)event {
+    last_mouse_ = event;
     NSPoint p = [self pagePoint:event];
     g_client->mouse_dragged(p.x, p.y);
 }
@@ -380,6 +441,7 @@ void run(WindowClient& client) {
         view.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
         [content addSubview:view];
         g_view = view;
+        [view registerForDraggedTypes:@[ NSPasteboardTypeFileURL, kPageDragType ]];
         back.target = view;
         reload.target = view;
         NSBox* line = [[NSBox alloc] initWithFrame:NSMakeRect(0, frame.size.height - kToolbar, frame.size.width, 1)];
@@ -508,6 +570,93 @@ void alert(const std::string& title, const std::string& message) {
     alert.informativeText = [NSString stringWithUTF8String:message.c_str()];
     [alert addButtonWithTitle:@"OK"];
     [alert runModal];
+}
+
+void choose_files(bool multiple, const std::vector<std::u16string>& accept,
+                  std::function<void(std::vector<std::string>)> done) {
+    if (!g_window) return done({});
+    NSOpenPanel* panel = [NSOpenPanel openPanel];
+    panel.canChooseFiles = YES;
+    panel.canChooseDirectories = NO;
+    panel.allowsMultipleSelection = multiple;
+    // accept's tokens as types: a MIME type, image/* and the like, or an
+    // extension. Ones macOS doesn't know are left out; none known means
+    // any file.
+    NSMutableArray<UTType*>* types = [NSMutableArray array];
+    for (const std::u16string& token : accept) {
+        NSString* t = [[NSString stringWithCharacters:reinterpret_cast<const unichar*>(token.data()) length:token.size()]
+            stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet].lowercaseString;
+        UTType* type = nil;
+        if ([t isEqualToString:@"image/*"]) type = UTTypeImage;
+        else if ([t isEqualToString:@"audio/*"]) type = UTTypeAudio;
+        else if ([t isEqualToString:@"video/*"]) type = UTTypeMovie;
+        else if ([t hasPrefix:@"."]) type = [UTType typeWithFilenameExtension:[t substringFromIndex:1]];
+        else type = [UTType typeWithMIMEType:t];
+        if (type) [types addObject:type];
+    }
+    if (types.count) panel.allowedContentTypes = types;
+    auto shared = std::make_shared<std::function<void(std::vector<std::string>)>>(std::move(done));
+    [panel beginSheetModalForWindow:g_window
+                  completionHandler:^(NSModalResponse result) {
+                      std::vector<std::string> paths;
+                      if (result == NSModalResponseOK)
+                          for (NSURL* url in panel.URLs) paths.push_back(url.path.UTF8String);
+                      (*shared)(std::move(paths));
+                  }];
+}
+
+std::string mime_type_for(const std::string& path) {
+    NSString* extension = [NSString stringWithUTF8String:path.c_str()].pathExtension;
+    UTType* type = [UTType typeWithFilenameExtension:extension];
+    NSString* mime = type.preferredMIMEType;
+    return mime ? mime.UTF8String : "";
+}
+
+void start_drag(const paint::DisplayList& image, paint::Rect bounds, double x, double y, unsigned allowed) {
+    if (!g_view || !g_view->last_mouse_) return;
+    // The image, drawn as the window would draw that part of the page,
+    // at the screen's scale, three quarters opaque as Blink's drag images
+    // are.
+    double scale = g_window.backingScaleFactor;
+    size_t w = std::max<size_t>(1, static_cast<size_t>(std::ceil(bounds.width * scale)));
+    size_t h = std::max<size_t>(1, static_cast<size_t>(std::ceil(bounds.height * scale)));
+    CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef context = CGBitmapContextCreate(nullptr, w, h, 8, 0, space, kCGImageAlphaPremultipliedLast);
+    CGContextTranslateCTM(context, 0, h);
+    CGContextScaleCTM(context, scale, -scale);
+    CGContextTranslateCTM(context, -bounds.x, -bounds.y);
+    CGContextSetAlpha(context, 0.75);
+    CGContextBeginTransparencyLayer(context, nullptr);
+    draw(context, image, 0, bounds.height, -1e300, 1e300);
+    CGContextEndTransparencyLayer(context);
+    CGImageRef cg = CGBitmapContextCreateImage(context);
+    NSImage* picture = [[NSImage alloc] initWithCGImage:cg size:NSMakeSize(bounds.width, bounds.height)];
+    CGImageRelease(cg);
+    CGContextRelease(context);
+    CGColorSpaceRelease(space);
+
+    NSPasteboardItem* item = [NSPasteboardItem new];
+    [item setString:@"" forType:kPageDragType];
+    NSDraggingItem* dragging = [[NSDraggingItem alloc] initWithPasteboardWriter:item];
+    // The image where the element is under the pointer, in the view's
+    // flipped coordinates.
+    double top = bounds.y - [g_view scrollTop];
+    dragging.draggingFrame = NSMakeRect(bounds.x, top, bounds.width, bounds.height);
+    dragging.imageComponentsProvider = ^NSArray<NSDraggingImageComponent*>* {
+        NSDraggingImageComponent* c = [NSDraggingImageComponent draggingImageComponentWithKey:NSDraggingImageComponentIconKey];
+        c.contents = picture;
+        c.frame = NSMakeRect(0, 0, bounds.width, bounds.height);
+        return @[ c ];
+    };
+    (void)x;
+    (void)y;
+    NSDraggingSession* session = [g_view beginDraggingSessionWithItems:@[ dragging ] event:g_view->last_mouse_ source:g_view];
+    objc_setAssociatedObject(session, &kAllowedKey, @(allowed), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    session.animatesToStartingPositionsOnCancelOrFail = YES;
+}
+
+void set_drag_operation(unsigned operation) {
+    if (g_view) g_view->drag_operation_ = operation;
 }
 
 bool confirm(const std::string& title, const std::string& message, const std::string& go_ahead) {

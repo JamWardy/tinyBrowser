@@ -16,6 +16,9 @@ struct EditingPaint {
 
 // The display list for a laid-out box tree, in the order to draw it, on
 // a canvas at least the viewport's size.
+// One box and what's in it, as the page paints them, for a drag image.
+DisplayList paint_box(const layout::BlockBox& box);
+
 DisplayList paint_tree(const layout::BlockBox& root, double viewport_width, double viewport_height,
                        const EditingPaint* editing = nullptr);
 

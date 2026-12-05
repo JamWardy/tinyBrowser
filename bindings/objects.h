@@ -19,6 +19,7 @@
 namespace bindings {
 
 class ScriptHost;
+class DataTransfer;
 class BrowserHooks;
 
 // An event (DOM 2.2), with the fields every event interface tinybrowser
@@ -50,6 +51,7 @@ public:
     js::Value state = js::Value::null();
     js::Value detail_value = js::Value::null();
     js::Value promise, reason;
+    DataTransfer* data_transfer = nullptr;  // a DragEvent's
 
     void trace(js::Tracer& t) override;
 };
@@ -202,6 +204,46 @@ class File : public Blob {
 public:
     std::u16string name;
     double last_modified = 0;
+};
+
+// A list of files (File API section 5), each kept by its wrapper.
+class FileList : public Owned {
+public:
+    std::vector<File*> files;
+    void trace(js::Tracer& t) override;
+};
+
+// A file the browser read for the page, registered there as a blob.
+struct ChosenFile {
+    std::string uuid;
+    std::u16string name, type;
+    uint64_t size;
+    double last_modified;
+};
+FileList* make_file_list(const std::vector<ChosenFile>& files);
+
+// A drag's data store (HTML 6.11.2): its text items, by type, in order;
+// whether it holds files, and once they're known (at a drop) their
+// File objects; the effects its source allows; and the drag image.
+struct DragDataStore {
+    std::vector<std::pair<std::u16string, std::u16string>> items;
+    bool has_files = false;
+    FileList* files = nullptr;
+    std::u16string effect_allowed = u"uninitialized";
+    dom::Element* image = nullptr;
+    double image_x = 0, image_y = 0;
+};
+
+// A view of a drag data store for one event, in the mode that event
+// gives it (section 6.11.2).
+class DataTransfer : public Owned {
+public:
+    enum class Mode { ReadWrite, ReadOnly, Protected };
+    std::shared_ptr<DragDataStore> store = std::make_shared<DragDataStore>();
+    Mode mode = Mode::ReadWrite;
+    std::u16string drop_effect = u"none";
+    FileList* empty_files = nullptr;
+    void trace(js::Tracer& t) override;
 };
 
 // A new blob of these parts, registered with the browser.

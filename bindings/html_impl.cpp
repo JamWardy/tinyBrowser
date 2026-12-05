@@ -382,6 +382,7 @@ const char16_t* type_name(forms::InputType t) {
     case T::Submit: return u"submit";
     case T::Reset: return u"reset";
     case T::Button: return u"button";
+    case T::File: return u"file";
     }
     return u"text";
 }
@@ -417,6 +418,14 @@ std::u16string HTMLInputElement_get_type(forms::InputElement& self) { return typ
 void HTMLInputElement_set_type(forms::InputElement& self, std::u16string value) { self.set_attribute(U"type", to_dom(value)); }
 std::u16string HTMLInputElement_get_value(forms::InputElement& self) { return from_dom(self.value()); }
 void HTMLInputElement_set_value(forms::InputElement& self, std::u16string value) {
+    // A file input's: only emptying it is allowed (HTML 4.10.5.4,
+    // filename mode).
+    if (self.type() == forms::InputType::File) {
+        if (!value.empty()) throw_dom_exception(u"InvalidStateError", u"A file input can only be emptied.");
+        self.set_file_names({});
+        hooks().rendering_needed();
+        return;
+    }
     self.set_value(value);
     hooks().rendering_needed();
 }

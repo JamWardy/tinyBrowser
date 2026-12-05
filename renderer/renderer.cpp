@@ -14,6 +14,7 @@
 #include <unistd.h>
 
 #include "bindings/dialogs.h"
+#include "bindings/drag.h"
 #include "bindings/script_host.h"
 #include "build/bindings/impl.h"
 #include "build/ipc/page.h"
@@ -241,7 +242,21 @@ public:
         last_activation_ = std::chrono::steady_clock::now();
         dom::Element* hit = element_of(layout::node_at(*boxes_, x, y, scroll_y_, height_));
         down_target_ = outside_shadow(hit);
+        // Actively pointed at, while the button is down (HTML 4.16.3).
+        doc()->active = down_target_;
+        // What a drag from here would drag: the nearest draggable
+        // element (HTML 6.11.5).
+        drag_candidate_ = nullptr;
+        for (dom::Element* e = down_target_; e; e = flat_parent(*e))
+            if (bindings::HTMLElement_get_draggable(*e)) {
+                drag_candidate_ = e;
+                break;
+            }
+        press_x_ = x;
+        press_y_ = y;
+        // A cancelled mousedown starts no drag.
         if (down_target_ && !fire_mouse(u"mousedown", *down_target_, x, y, clicks, 1)) {
+            drag_candidate_ = nullptr;
             end_task();
             return;
         }
@@ -269,6 +284,14 @@ public:
     }
 
     void MouseDragged(double x, double y) override {
+        // At Blink's macOS threshold, 3px from the press either way, a
+        // drag starts.
+        if (drag_candidate_ && !drag_ && (std::fabs(x - press_x_) >= 3 || std::fabs(y - press_y_) >= 3)) {
+            dom::Element* source = drag_candidate_;
+            drag_candidate_ = nullptr;
+            if (start_drag(*source, x, y)) return;
+        }
+        pointer_moved(x, y, 1);
         if (!selecting_ || !boxes_) return;
         if (const layout::BlockBox* editor = editor_box(*selecting_)) {
             selecting_->selection.focus = layout::offset_at(*editor, x, y);
@@ -279,6 +302,7 @@ public:
     // mouseup, then click at what the press and release share.
     void MouseUp(double x, double y) override {
         selecting_ = nullptr;
+        drag_candidate_ = nullptr;
         dom::Element* down = down_target_;
         down_target_ = nullptr;
         if (!boxes_) return;
@@ -303,6 +327,101 @@ public:
         }
     }
 
+    // ---- Drag and drop (HTML 6.11) ----
+
+    void DragOver(double x, double y, bool from_page, bool has_files, uint32_t allowed,
+                  std::function<void(uint32_t)> reply) override {
+        if (!doc() || !boxes_ || popup_) return reply(0);
+        if (!drag_ || (!from_page && drag_->source)) {
+            drag_ = Drag{};
+            drag_->store->has_files = has_files;
+        }
+        // The source hears drag first; cancelling it ends the drag.
+        if (drag_->source && fire_drag(u"drag", *drag_->source, x, y, Mode::Protected, u"none").first) {
+            drag_->operation = 0;
+            end_task();
+            return reply(0);
+        }
+        dom::Element* immediate = outside_shadow(element_of(layout::node_at(*boxes_, x, y, scroll_y_, height_)));
+        if (immediate != drag_->target) {
+            dom::Element* previous = drag_->target;
+            dom::Element* next = nullptr;
+            if (immediate) {
+                // dragenter cancelled makes it the target; otherwise the
+                // body is, as the spec has it.
+                auto [cancelled, effect] = fire_drag(u"dragenter", *immediate, x, y, Mode::Protected, initial_effect());
+                dom::Element* body = this->body();
+                if (cancelled) next = immediate;
+                else if (immediate == body) next = previous;
+                else if (body) {
+                    fire_drag(u"dragenter", *body, x, y, Mode::Protected, initial_effect());
+                    next = body;
+                }
+            }
+            if (previous && previous != next && previous->is_connected())
+                fire_drag(u"dragleave", *previous, x, y, Mode::Protected, u"none", next);
+            drag_->target = next;
+        }
+        unsigned operation = 0;
+        if (drag_->target) {
+            auto [cancelled, effect] = fire_drag(u"dragover", *drag_->target, x, y, Mode::Protected, initial_effect());
+            if (cancelled) operation = operation_for(effect) & allowed;
+        }
+        drag_->operation = operation;
+        end_task();
+        changed();
+        reply(operation);
+    }
+
+    void DragExited() override {
+        if (!drag_) return;
+        if (drag_->target && drag_->target->is_connected())
+            fire_drag(u"dragleave", *drag_->target, 0, 0, Mode::Protected, u"none");
+        drag_->target = nullptr;
+        if (!drag_->source) drag_.reset();
+        end_task();
+        changed();
+    }
+
+    // The drop, at the target if the last dragover took it; then, for
+    // the page's own drag, dragend comes with DragSourceEnded.
+    void Drop(double x, double y, std::vector<ipc::ChosenFile> files, std::function<void(bool)> reply) override {
+        if (!drag_) return reply(false);
+        if (!files.empty()) {
+            std::vector<bindings::ChosenFile> chosen;
+            for (const auto& f : files) chosen.push_back({f.uuid, f.name, f.type, f.size, f.last_modified});
+            drag_->store->files = bindings::make_file_list(chosen);
+            bindings::wrap(drag_->store->files, &bindings::kInfo_FileList);
+            drag_->store->has_files = true;
+        }
+        bool accepted = false;
+        if (drag_->target && drag_->target->is_connected()) {
+            if (drag_->operation) {
+                auto [cancelled, effect] =
+                    fire_drag(u"drop", *drag_->target, x, y, Mode::ReadOnly, effect_name(drag_->operation));
+                accepted = cancelled;
+                drag_->operation = cancelled ? operation_for(effect) : 0;
+            } else {
+                fire_drag(u"dragleave", *drag_->target, x, y, Mode::Protected, u"none");
+            }
+        }
+        drag_->target = nullptr;
+        if (!drag_->source) drag_.reset();
+        end_task();
+        changed();
+        reply(accepted);
+    }
+
+    void DragSourceEnded(uint32_t operation) override {
+        if (!drag_ || !drag_->source) return;
+        dom::Element* source = drag_->source;
+        if (source->is_connected())
+            fire_drag(u"dragend", *source, press_x_, press_y_, Mode::Protected, effect_name(operation));
+        drag_.reset();
+        end_task();
+        changed();
+    }
+
     void MouseExited() override {
         if (!doc() || popup_) return;
         set_hovered(nullptr, 0, 0, 0);
@@ -310,6 +429,152 @@ public:
     }
 
 private:
+    using Mode = bindings::DataTransfer::Mode;
+    // NSDragOperation's bits, which DragOver and the rest speak in.
+    static constexpr unsigned kCopy = 1, kLink = 2, kMove = 16;
+
+    // A drag over the page, the page's own or one from elsewhere.
+    struct Drag {
+        std::shared_ptr<bindings::DragDataStore> store = std::make_shared<bindings::DragDataStore>();
+        dom::Element* source = nullptr;
+        dom::Element* target = nullptr;
+        unsigned operation = 0;
+    };
+
+    // dropEffect as dragenter and dragover start it, from effectAllowed.
+    std::u16string initial_effect() const {
+        const std::u16string& a = drag_->store->effect_allowed;
+        if (a == u"none") return u"none";
+        if (a == u"link" || a == u"linkMove") return u"link";
+        if (a == u"move") return u"move";
+        return u"copy";
+    }
+
+    // The operation a cancelled dragover or drop asks for: its
+    // dropEffect, if effectAllowed allows it (section 6.11.5).
+    unsigned operation_for(const std::u16string& effect) const {
+        const std::u16string& a = drag_->store->effect_allowed;
+        auto in = [&](std::initializer_list<const char16_t*> list) {
+            for (const char16_t* v : list)
+                if (a == v) return true;
+            return false;
+        };
+        if (effect == u"copy" && in({u"uninitialized", u"copy", u"copyLink", u"copyMove", u"all"})) return kCopy;
+        if (effect == u"link" && in({u"uninitialized", u"link", u"copyLink", u"linkMove", u"all"})) return kLink;
+        if (effect == u"move" && in({u"uninitialized", u"move", u"copyMove", u"linkMove", u"all"})) return kMove;
+        return 0;
+    }
+
+    static std::u16string effect_name(unsigned operation) {
+        if (operation & kMove) return u"move";
+        if (operation & kCopy) return u"copy";
+        if (operation & kLink) return u"link";
+        return u"none";
+    }
+
+    // A DragEvent with a DataTransfer on the drag's store in this mode:
+    // whether it was cancelled, and its dropEffect after.
+    std::pair<bool, std::u16string> fire_drag(const char16_t* type, dom::Element& target, double x, double y, Mode mode,
+                                              std::u16string drop_effect, dom::Element* related = nullptr) {
+        std::u16string name = type;
+        bool cancelable = name != u"dragleave" && name != u"dragend";
+        bindings::Event* e = new_event(bindings::kInfo_DragEvent, type, true, cancelable);
+        e->trusted = true;
+        e->related_target = related;
+        e->page_x = x;
+        e->page_y = y;
+        e->client_x = e->screen_x = x;
+        e->client_y = e->screen_y = y - scroll_y_;
+        auto* transfer = new bindings::DataTransfer;
+        transfer->store = drag_->store;
+        transfer->mode = mode;
+        transfer->drop_effect = std::move(drop_effect);
+        bindings::wrap(transfer, &bindings::kInfo_DataTransfer);
+        e->data_transfer = transfer;
+        bool go = bindings::dispatch(*e, target);
+        return {!go, transfer->drop_effect};
+    }
+
+    // dragstart at the source, with its default data, and unless it's
+    // cancelled the drag goes to macOS with the element's image; the
+    // press then makes no click.
+    bool start_drag(dom::Element& source, double x, double y) {
+        drag_ = Drag{};
+        drag_->source = &source;
+        auto absolute = [&](const char32_t* attribute) -> std::u16string {
+            auto v = source.attribute(attribute);
+            auto url = v ? net::parse_url(*v, &doc()->url()) : std::nullopt;
+            return url ? util_u16(url->serialise()) : u"";
+        };
+        if (source.is_html(U"img")) drag_->store->items.push_back({u"text/uri-list", absolute(U"src")});
+        else if (source.is_html(U"a")) drag_->store->items.push_back({u"text/uri-list", absolute(U"href")});
+        if (fire_drag(u"dragstart", source, x, y, Mode::ReadWrite, u"none").first) {
+            drag_.reset();
+            end_task();
+            return false;
+        }
+        selecting_ = nullptr;
+        down_target_ = nullptr;
+        doc()->active = nullptr;
+        build();
+        dom::Element* pictured = drag_->store->image ? drag_->store->image : &source;
+        const layout::BlockBox* box = boxes_ ? layout::box_for(*boxes_, *pictured) : nullptr;
+        paint::DisplayList image;
+        paint::Rect bounds{x, y, 1, 1};
+        if (box) {
+            image = paint::paint_box(*box);
+            bounds = layout::page_rect(*box);
+            if (drag_->store->image) {
+                bounds.x = x - drag_->store->image_x;
+                bounds.y = y - drag_->store->image_y;
+            }
+        }
+        const std::u16string& a = drag_->store->effect_allowed;
+        unsigned allowed = a == u"none" ? 0 : a == u"copy" ? kCopy : a == u"link" ? kLink : a == u"move" ? kMove
+                         : a == u"copyLink" ? kCopy | kLink : a == u"copyMove" ? kCopy | kMove
+                         : a == u"linkMove" ? kLink | kMove : kCopy | kLink | kMove;
+        std::vector<ipc::WebFont> web_fonts;
+        std::vector<ipc::Font> fonts;
+        std::vector<ipc::Image> images;
+        collect_resources(image, web_fonts, fonts, images);
+        host_.StartDrag(image, web_fonts, fonts, images, bounds, x, y, allowed);
+        end_task();
+        changed();
+        return true;
+    }
+
+    static std::u16string util_u16(const std::string& ascii) { return std::u16string(ascii.begin(), ascii.end()); }
+
+    // A file input's picker, given transient activation (5 seconds, as
+    // Chrome's): the files chosen become its selection.
+    void show_file_picker(forms::InputElement& input) {
+        if (disabled(input)) return;
+        if (activations_ == 0 || std::chrono::steady_clock::now() - last_activation_ > std::chrono::seconds(5)) return;
+        std::vector<std::u16string> accept;
+        std::u16string token;
+        for (char32_t c : input.attribute(U"accept").value_or(U"") + U",") {
+            if (c == ',') {
+                if (!token.empty()) accept.push_back(token);
+                token.clear();
+            } else if (c != ' ') {
+                token += static_cast<char16_t>(c);
+            }
+        }
+        dom::Document* document = doc();
+        forms::InputElement* target = &input;
+        host_.ChooseFiles(input.has_attribute(U"multiple"), accept,
+                          [this, document, target](std::vector<ipc::ChosenFile> files) {
+                              if (doc() != document || !target->is_connected() ||
+                                  target->type() != forms::InputType::File || files.empty())
+                                  return;
+                              std::vector<bindings::ChosenFile> chosen;
+                              for (const auto& f : files) chosen.push_back({f.uuid, f.name, f.type, f.size, f.last_modified});
+                              bindings::select_files(*target, chosen);
+                              end_task();
+                              changed();
+                          });
+    }
+
     // ---- The pointer ----
 
     // The element under the pointer is designated (:hover), and gets
@@ -836,6 +1101,8 @@ private:
                 if (focusable(*control)) move_focus(control, false);
                 click(*control);
             };
+        } else if (auto* input = dynamic_cast<forms::InputElement*>(e); input && input->type() == forms::InputType::File) {
+            a.behaviour = [this, input](dom::Element&) { show_file_picker(*input); };
         } else if (auto* input = dynamic_cast<forms::InputElement*>(e)) {
             auto type = input->type();
             if (type == forms::InputType::Checkbox || type == forms::InputType::Radio) {
@@ -1278,21 +1545,7 @@ private:
         }
     }
 
-    // ---- The select drop-down ----
-
-    struct PopupRow {
-        forms::OptionElement* option;  // null for an optgroup's label
-        std::u32string label;
-        bool disabled;
-        bool indented;
-    };
-    struct Popup {
-        forms::SelectElement* select;
-        std::vector<PopupRow> rows;
-        size_t highlighted = 0;
-        paint::Rect rect{};
-        double row_height = 0;
-    };
+    // ---- The select drop-down and the validation bubble ----
 
     void open_popup(forms::SelectElement& select) {
         if (auto popup = renderer::SelectPopup::open(select)) popup_ = std::move(popup);
@@ -1354,6 +1607,9 @@ private:
     // last used its history-action activation (HTML 6.4.3).
     int activations_ = 0;
     std::chrono::steady_clock::time_point last_activation_;
+    std::optional<Drag> drag_;
+    dom::Element* drag_candidate_ = nullptr;
+    double press_x_ = 0, press_y_ = 0;
     int history_action_consumed_ = 0;
     std::set<paint::FontId> sent_fonts_;
     std::set<int> sent_web_fonts_;

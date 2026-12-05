@@ -249,6 +249,8 @@ std::u32string InputElement::sanitise(std::u32string value) const {
 
 std::u32string InputElement::value() const {
     if (is_text_field()) return sanitise(text());
+    // The filename mode: a made-up path before the first file's name.
+    if (type_ == InputType::File) return file_names_.empty() ? U"" : U"C:\\fakepath\\" + file_names_[0];
     auto v = attribute(U"value");
     if (type_ == InputType::Checkbox || type_ == InputType::Radio) return v.value_or(U"on");
     return v.value_or(U"");
@@ -283,9 +285,10 @@ void InputElement::build_shadow_tree() {
         {U"url", InputType::Url},           {U"email", InputType::Email},       {U"password", InputType::Password},
         {U"number", InputType::Number},     {U"checkbox", InputType::Checkbox}, {U"radio", InputType::Radio},
         {U"hidden", InputType::Hidden},     {U"submit", InputType::Submit},     {U"reset", InputType::Reset},
-        {U"button", InputType::Button},
+        {U"button", InputType::Button},     {U"file", InputType::File},
     };
     type_ = InputType::Text;
+    file_label_ = nullptr;
     std::u32string type = lowered(attribute(U"type").value_or(U""));
     for (auto [name, t] : types)
         if (type == name) type_ = t;
@@ -299,11 +302,41 @@ void InputElement::build_shadow_tree() {
                                                             : type_ == InputType::Reset ? U"Reset"
                                                                                         : U"");
         attach_shadow()->append_child(document().create<dom::Text>(std::move(label)));
+    } else if (type_ == InputType::File) {
+        // As Blink's FileInputType: a button, then what's chosen.
+        clear_shadow();
+        dom::ShadowRoot* root = attach_shadow();
+        dom::Element* button = new_div(document(), U"-webkit-file-upload-button");
+        button->append_child(document().create<dom::Text>(has_attribute(U"multiple") ? U"Choose Files" : U"Choose File"));
+        root->append_child(button);
+        file_label_ = document().create<dom::Text>(U"");
+        root->append_child(file_label_);
+        update_file_label();
     }
 }
 
+void InputElement::set_file_names(std::vector<std::u32string> names) {
+    file_names_ = std::move(names);
+    files_generation_++;
+    update_file_label();
+}
+
+// Chrome's words: none chosen, the one's name, or how many.
+void InputElement::update_file_label() {
+    if (!file_label_) return;
+    std::u32string text = file_names_.empty() ? (has_attribute(U"multiple") ? U"No files chosen" : U"No file chosen")
+                          : file_names_.size() == 1 ? file_names_[0]
+                                                    : [&] {
+                                                          std::u32string n;
+                                                          for (char c : std::to_string(file_names_.size())) n += c;
+                                                          return n + U" files";
+                                                      }();
+    file_label_->set_data(text);
+}
+
 void InputElement::attribute_changed(const std::u32string& name) {
-    if (name == U"type" || name == U"placeholder" || (is_button() && name == U"value")) {
+    if (name == U"type" || name == U"placeholder" || (is_button() && name == U"value") ||
+        (type_ == InputType::File && name == U"multiple")) {
         // A new type keeps what was typed, sanitised for it.
         std::u32string kept = text();
         bool was_text_field = is_text_field();
@@ -337,6 +370,7 @@ void InputElement::set_value(std::u16string value) {
 
 void InputElement::reset() {
     Control::reset();
+    if (type_ == InputType::File && !file_names_.empty()) set_file_names({});
     dirty_value_ = edited_by_user_ = false;
     set_text(sanitise(attribute(U"value").value_or(U"")), false);
     selection = {};

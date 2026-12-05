@@ -39,6 +39,8 @@ class Headers;
 class Response;
 class Blob;
 class File;
+class FileList;
+class DataTransfer;
 class DOMException;
 
 // An interface: its name, what it inherits, and how its objects answer

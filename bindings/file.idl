@@ -30,3 +30,8 @@ interface File : Blob {
   readonly attribute long long lastModified;
 };
 
+[Impl=bindings::FileList]
+interface FileList {
+  getter File? item(unsigned long index);
+  readonly attribute unsigned long length;
+};

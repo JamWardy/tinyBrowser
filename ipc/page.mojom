@@ -256,6 +256,15 @@ struct StorageItem {
 };
 
 // Implemented in the renderer; the browser calls it.
+// A file the browser read for a renderer and registered as its blob.
+struct ChosenFile {
+    string uuid;
+    string16 name;
+    string16 type;
+    uint64 size;
+    double last_modified;
+};
+
 interface Renderer {
     CommitNavigation(Url url, string? content_type, string body);
     CommitFailedNavigation(Url url, string message);
@@ -277,6 +286,18 @@ interface Renderer {
     KeyEvent(bool down, Key key) => (bool go);
     InsertText(string32 text);
     Command(string name);
+
+    // Drag and drop (HTML 6.11), as macOS's drag session gives it.
+    // Operations are NSDragOperation's bits: copy 1, link 2, move 16. A
+    // drag over the page, from it or from elsewhere (with files, or not):
+    // what the page would do with it.
+    DragOver(double x, double y, bool from_page, bool has_files, uint32 allowed) => (uint32 operation);
+    DragExited();
+    // Dropped, with the files from elsewhere read and registered; whether
+    // the page took it.
+    Drop(double x, double y, array<ChosenFile> files) => (bool accepted);
+    // The drag the page started ended, with the operation done.
+    DragSourceEnded(uint32 operation);
 };
 
 // Implemented in the browser; a renderer calls it.
@@ -285,6 +306,13 @@ interface RendererHost {
     Frame(array<Command> list, array<WebFont> web_fonts, array<Font> fonts, array<Image> images, double height,
           bool new_document);
     SetTitle(string title);
+    // A file input's picker (HTML 4.10.5.1.18): the files chosen, read and
+    // registered as the renderer's blobs; none if cancelled.
+    ChooseFiles(bool multiple, array<string16> accept) => (array<ChosenFile> files);
+    // A drag from the page: its image, as a display list drawn in bounds,
+    // the pointer at (x, y) on the page, and the operations allowed.
+    StartDrag(array<Command> image, array<WebFont> web_fonts, array<Font> fonts, array<Image> images, Rect bounds,
+              double x, double y, uint32 allowed);
     // The pointer's cursor, and the tooltip for where it is, if any.
     SetCursor(MouseCursor cursor);
     SetTooltip(string16 text);

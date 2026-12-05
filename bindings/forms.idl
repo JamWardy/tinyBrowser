@@ -43,6 +43,7 @@ interface HTMLOptionsCollection : HTMLCollection {
 
 [Impl=forms::InputElement]
 interface HTMLInputElement : HTMLElement {
+  readonly attribute FileList? files;
   [Reflect] attribute DOMString accept;
   [Reflect] attribute DOMString alt;
   [Reflect] attribute DOMString autocomplete;
