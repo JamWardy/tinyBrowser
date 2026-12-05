@@ -42,6 +42,9 @@ public:
     // focus, a click with its activation, submitting and resetting a
     // form, and showing a control's validation message.
     virtual void focus(dom::Element* element) = 0;
+    // The first focusable element among an element's flat tree
+    // descendants, preferring one with autofocus: its focus delegate.
+    virtual dom::Element* focus_delegate(dom::Element& element) = 0;
     virtual void click(dom::Element& element) = 0;
     virtual void submit_form(forms::FormElement& form, dom::Element* submitter, bool from_submit_method) = 0;
     virtual void reset_form(forms::FormElement& form) = 0;
@@ -81,8 +84,6 @@ public:
     js::Value state = js::Value::null();
     std::map<int, js::Value> saved_states;
     std::u16string ready_state = u"loading";
-    // While a dialog is up: its tasks wait.
-    bool paused = false;
 
     // Parses and runs the page: its scripts as they come, then the
     // deferred ones, DOMContentLoaded, and load as a task.

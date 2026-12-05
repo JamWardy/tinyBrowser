@@ -16,7 +16,7 @@ using C = ComplexSelector::Combinator;
 constexpr K kStateKinds[] = {
     K::Link,          K::AnyLink,          K::Checked,  K::Disabled, K::Enabled,   K::Focus,
     K::FocusVisible,  K::FocusWithin,      K::PlaceholderShown, K::Required, K::Optional,
-    K::ReadOnly,      K::ReadWrite,        K::Valid,    K::Invalid,  K::UserValid, K::UserInvalid,
+    K::ReadOnly,      K::ReadWrite,        K::Valid,    K::Invalid,  K::UserValid, K::UserInvalid, K::Modal,
 };
 
 bool is_state(K kind) {
@@ -242,6 +242,16 @@ void StyleEngine::child_removed(dom::Node& parent) {
     if (styled_) children_changed(parent);
 }
 
+// Going into the top layer or out of it changes its position, and moves
+// its boxes from its parent's to beside the root's.
+void StyleEngine::top_layer_changed(dom::Element& element) {
+    if (!styled_) return;
+    element.set_needs_style_recalc(dom::StyleChange::Local);
+    element.set_needs_reattach();
+    if (dom::Node* parent = element.flat_parent()) parent->set_needs_reattach();
+    if (dom::Element* root = document_.document_element()) root->set_needs_reattach();
+}
+
 void StyleEngine::text_changed(dom::Text& text) {
     if (!styled_ || !text.parent()) return;
     children_changed(*text.parent());
@@ -301,6 +311,27 @@ void StyleEngine::update(const std::vector<const StyleSheet*>& sheets, double vi
     recalc(*root, initial, Propagate::None);
     set_match_record(nullptr);
     document_.child_needs_style_recalc = false;
+    update_backdrops();
+}
+
+// Each top-layer element's ::backdrop, inheriting from it; there are
+// few, so they're styled at every update.
+void StyleEngine::update_backdrops() {
+    StyleMap next;
+    for (dom::Element* e : document_.top_layer()) {
+        auto it = styles_.find(e);
+        if (it == styles_.end()) continue;
+        auto style = compute_style(*e, *it->second, sheets_, styles_.at(document_.document_element())->font_size,
+                                   viewport_width_, viewport_height_, U"backdrop");
+        auto old = pseudo_.backdrop.find(e);
+        if (old != pseudo_.backdrop.end() && *old->second == *style) {
+            next.emplace(e, std::move(old->second));
+        } else {
+            e->set_needs_reattach();
+            next.emplace(e, std::move(style));
+        }
+    }
+    pseudo_.backdrop = std::move(next);
 }
 
 void StyleEngine::recalc(dom::Element& element, const ComputedStyle& parent, Propagate propagate) {

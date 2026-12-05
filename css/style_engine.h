@@ -24,6 +24,12 @@ struct InvalidationSet {
     bool siblings = false, sibling_subtrees = false;
 };
 
+// The styles of elements' pseudo-elements that generate boxes, by their
+// originating elements: only those some rule styles.
+struct PseudoStyles {
+    StyleMap backdrop;
+};
+
 class StyleEngine : public dom::ChangeObserver {
 public:
     explicit StyleEngine(dom::Document& document);
@@ -33,12 +39,14 @@ public:
     // those whose style changed for rebuilding.
     void update(const std::vector<const StyleSheet*>& sheets, double viewport_width, double viewport_height);
     const StyleMap& styles() const { return styles_; }
+    const PseudoStyles& pseudo_styles() const { return pseudo_; }
 
     void attribute_changed(dom::Element& element, const std::u32string& name,
                            const std::optional<std::u32string>& old_value) override;
     void child_inserted(dom::Node& parent, dom::Node& child) override;
     void child_removed(dom::Node& parent) override;
     void text_changed(dom::Text& text) override;
+    void top_layer_changed(dom::Element& element) override;
 
 private:
     enum class Propagate { None, Children, Descendants };
@@ -49,9 +57,11 @@ private:
     void children_changed(dom::Node& parent);
     void poll_states();
     void recalc(dom::Element& element, const ComputedStyle& parent, Propagate propagate);
+    void update_backdrops();
 
     dom::Document& document_;
     StyleMap styles_;
+    PseudoStyles pseudo_;
     bool styled_ = false;  // whether the first update has run
     std::vector<const StyleSheet*> sheets_;
     double viewport_width_ = 0, viewport_height_ = 0;

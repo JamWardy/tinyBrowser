@@ -114,7 +114,7 @@ private:
                 if (child->table_part<BlockBox::TableGrid>() && child->element) old_.emplace(child->element, &slot);
             return;
         }
-        if (box.element) old_.emplace(box.element, &slot);
+        if (box.element && box.pseudo == BlockBox::Pseudo::None) old_.emplace(box.element, &slot);
         for (auto& child : box.children) collect(child);
         for (auto& atomic : box.atomic_boxes) collect(atomic);
     }
@@ -190,7 +190,7 @@ private:
                 continue;
             }
             const dom::Element* e = child->as_element();
-            if (!e || style_of(*e).display == Display::None) continue;
+            if (!e || style_of(*e).display == Display::None || e->document().in_top_layer(*e)) continue;
             finish_text();
             const dom::Element* inner_link = link;
             if ((e->is_html(U"a") || e->is_html(U"area")) && e->has_attribute(U"href")) inner_link = e;
@@ -371,7 +371,7 @@ private:
             const dom::Element* element = child->as_element();
             if (!element) continue;
             const css::ComputedStyle& s = style_of(*element);
-            if (s.display == Display::None) continue;
+            if (s.display == Display::None || element->document().in_top_layer(*element)) continue;
 
             const dom::Element* inner_link = link;
             if ((element->is_html(U"a") || element->is_html(U"area")) && element->has_attribute(U"href"))
@@ -616,10 +616,37 @@ void clear_flags(dom::Node& node) {
 }  // namespace
 
 std::unique_ptr<BlockBox> build_box_tree(dom::Document& document, const css::StyleMap& styles,
-                                         std::unique_ptr<BlockBox> old) {
+                                         const css::PseudoStyles& pseudo, std::unique_ptr<BlockBox> old) {
     const dom::Element* root = document.document_element();
     std::unique_ptr<BlockBox> tree;
-    if (root && styles.at(root)->display != Display::None) tree = Builder(styles, old).block_for(*root, {}, nullptr);
+    const css::StyleMap& backdrops = pseudo.backdrop;
+    if (root && styles.at(root)->display != Display::None) {
+        Builder builder(styles, old);
+        tree = builder.block_for(*root, {}, nullptr);
+        // An element with display none, or inside one, isn't rendered,
+        // nor is its ::backdrop.
+        auto rendered = [&](const dom::Element& e) {
+            for (const dom::Node* n = &e; n; n = n->flat_parent())
+                if (const dom::Element* a = n->as_element(); a && styles.at(a)->display == Display::None) return false;
+            return true;
+        };
+        std::vector<std::unique_ptr<BlockBox>> layer;
+        for (dom::Element* e : document.top_layer()) {
+            if (!rendered(*e) || !backdrops.count(e)) continue;
+            auto backdrop = std::make_unique<BlockBox>();
+            backdrop->element = e;
+            backdrop->pseudo = BlockBox::Pseudo::Backdrop;
+            backdrop->style = backdrops.at(e).get();
+            layer.push_back(std::move(backdrop));
+            layer.push_back(builder.block_for(*e, {}, nullptr));
+        }
+        // A kept root box still holds the last ones, or the gaps where
+        // they were kept from; its layout results name them, so they go.
+        size_t before = tree->children.size();
+        std::erase_if(tree->children, [](const auto& c) { return !c || c->in_top_layer(); });
+        if (tree->children.size() != before || !layer.empty()) tree->layout_cache.reset();
+        for (auto& b : layer) tree->children.push_back(std::move(b));
+    }
     if (tree) {
         tree->parent = nullptr;
         link_parents(*tree);

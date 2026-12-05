@@ -12,6 +12,7 @@
 #include "dom/node.h"
 #include "util/uuid.h"
 #include "forms/elements.h"
+#include "dialog/dialog_element.h"
 #include "images/image_element.h"
 #include "js/builtins.h"
 #include "js/interpreter.h"

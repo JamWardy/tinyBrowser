@@ -329,12 +329,12 @@ Described in `DESIGN.md`'s [The URL box](DESIGN.md#the-url-box):
 
 - [x] Design it in `DESIGN.md`, after reading the HTML spec's `dialog`
       element and the top layer
-- [ ] `<dialog>`: `open`, `show()`, `showModal()`, `close()` and
+- [x] `<dialog>`: `open`, `show()`, `showModal()`, `close()` and
       `returnValue`, and the `close` and `cancel` events
-- [ ] The top layer, `::backdrop`, and the page behind a modal made
+- [x] The top layer, `::backdrop`, and the page behind a modal made
       inert
-- [ ] Escape closing a modal
-- [ ] Try it by hand: the shop's cart drawer
+- [x] Escape closing a modal
+- [x] Try it by hand: the shop's cart drawer
 
 ## Stage 16: web fonts
 

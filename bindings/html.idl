@@ -325,3 +325,12 @@ dictionary InputEventInit : UIEventInit {
   DOMString? data = null;
   DOMString inputType = "";
 };
+
+[Impl=dialog::DialogElement]
+interface HTMLDialogElement : HTMLElement {
+  [Reflect] attribute boolean open;
+  attribute DOMString returnValue;
+  undefined show();
+  undefined showModal();
+  undefined close(optional DOMString returnValue);
+};

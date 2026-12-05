@@ -13,6 +13,7 @@
 #include <sandbox.h>
 #include <unistd.h>
 
+#include "bindings/dialogs.h"
 #include "bindings/script_host.h"
 #include "build/bindings/impl.h"
 #include "build/ipc/page.h"
@@ -217,6 +218,8 @@ public:
         bubble_.reset();
         shift_ = shift;
         clicks_ = clicks;
+        activations_++;
+        last_activation_ = std::chrono::steady_clock::now();
         dom::Element* hit = element_of(layout::node_at(*boxes_, x, y, scroll_y_, height_));
         down_target_ = outside_shadow(hit);
         if (down_target_ && !fire_mouse(u"mousedown", *down_target_, x, y, clicks, 1)) {
@@ -302,6 +305,12 @@ public:
         dom::Element* target = doc()->focused();
         if (!target) target = body();
         if (!target) return reply(true);
+        // A key down is a user activation, but for Escape (HTML 6.4.3).
+        bool escape = key.key == u"Escape";
+        if (down && !escape) {
+            activations_++;
+            last_activation_ = std::chrono::steady_clock::now();
+        }
         bindings::Event* e = new_event(bindings::kInfo_KeyboardEvent, down ? u"keydown" : u"keyup", true, true);
         e->key = key.key;
         e->code = key.code;
@@ -311,6 +320,14 @@ public:
         e->meta = key.meta;
         e->repeat = key.repeat;
         bool go = bindings::dispatch(*e, *target);
+        // Escape not cancelled is a close request (HTML 6.10). The page
+        // may keep its dialog open only once per activation.
+        if (down && escape && go) {
+            bool can_prevent = activations_ != history_action_consumed_;
+            auto result = bindings::close_request(*doc(), can_prevent);
+            if (result == bindings::CloseRequest::Cancelled) history_action_consumed_ = activations_;
+            if (result == bindings::CloseRequest::Closed) rendering_needed();
+        }
         end_task();
         reply(go);
     }
@@ -406,16 +423,11 @@ public:
     }
 
     void alert(const std::u16string& message) override {
-        script_host_->paused = true;
         host_.RunModalAlertDialog(js::to_utf8(message));
-        script_host_->paused = false;
     }
 
     bool confirm(const std::u16string& message) override {
-        script_host_->paused = true;
-        bool ok = host_.RunModalConfirmDialog(js::to_utf8(message));
-        script_host_->paused = false;
-        return ok;
+        return host_.RunModalConfirmDialog(js::to_utf8(message));
     }
 
     net::Response fetch(const net::Request& request) override {
@@ -456,6 +468,23 @@ public:
     void storage_clear(bool local, const std::string& origin) override { host_.StorageClear(local, origin); }
 
     // The HTML spec's focusing steps: nothing if it can't be focused.
+    dom::Element* focus_delegate(dom::Element& element) override {
+        build();
+        dom::Element* first = nullptr;
+        dom::Element* autofocus = nullptr;
+        std::function<void(dom::Node&)> visit = [&](dom::Node& n) {
+            for (dom::Node* c : n.children()) {
+                if (dom::Element* e = c->as_element(); e && focusable(*e)) {
+                    if (!first) first = e;
+                    if (!autofocus && e->has_attribute(U"autofocus")) autofocus = e;
+                }
+                visit(*c);
+            }
+        };
+        visit(element);
+        return autofocus ? autofocus : first;
+    }
+
     void focus(dom::Element* element) override {
         if (element) {
             build();
@@ -507,12 +536,9 @@ private:
 
     dom::Document* doc() const { return script_host_ ? script_host_->document : nullptr; }
 
-    // Runs a task once the one running is done, and any dialog is gone.
+    // Runs a task once the one running is done.
     void later(std::function<void()> task) {
-        platform::schedule(0, [this, task] {
-            if (script_host_ && script_host_->paused) later(task);
-            else task();
-        });
+        platform::schedule(0, std::move(task));
     }
 
     void load(const net::Url& url, std::u32string input) {
@@ -794,7 +820,7 @@ private:
         // Made here when a script needs style while the page is parsed.
         if (!style_engine_) style_engine_ = std::make_unique<css::StyleEngine>(*doc());
         style_engine_->update(load_style_sheets(*doc()), width_, height_);
-        boxes_ = layout::build_box_tree(*doc(), styles(), std::move(boxes_));
+        boxes_ = layout::build_box_tree(*doc(), styles(), style_engine_->pseudo_styles(), std::move(boxes_));
         if (boxes_) layout::layout_tree(*boxes_, width_, height_);
         load_lazy_images();
     }
@@ -1139,6 +1165,11 @@ private:
     paint::DisplayList display_list_;
     double width_ = 0, height_ = 0;
     double scroll_y_ = 0;  // the window's, as it last said
+    // User activations so far, and how many there had been when the page
+    // last used its history-action activation (HTML 6.4.3).
+    int activations_ = 0;
+    std::chrono::steady_clock::time_point last_activation_;
+    int history_action_consumed_ = 0;
     std::set<paint::FontId> sent_fonts_;
     std::set<paint::ImageId> sent_images_;
     // Scrolls wait to go after the next frame, as the browser clamps them

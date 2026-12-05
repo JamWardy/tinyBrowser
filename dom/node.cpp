@@ -34,10 +34,46 @@ void Node::remove_child(Node* child) {
     auto it = std::find(children_.begin(), children_.end(), child);
     assert(it != children_.end());
     ChangeObserver* o = observer_for(*this);
+    bool was_connected = is_connected();
     children_.erase(it);
     child->parent_ = nullptr;
+    // What leaves the document leaves its top layer at once.
+    if (was_connected) {
+        std::vector<Element*> gone;
+        for (Element* e : document().top_layer())
+            if (!e->is_connected()) gone.push_back(e);
+        for (Element* e : gone) {
+            document().remove_from_top_layer(*e);
+            e->left_top_layer_on_removal();
+        }
+    }
     if (o) o->child_removed(*this);
     children_changed();
+}
+
+bool Document::in_top_layer(const Element& element) const {
+    return std::find(top_layer_.begin(), top_layer_.end(), &element) != top_layer_.end();
+}
+
+void Document::add_to_top_layer(Element& element) {
+    remove_from_top_layer(element);
+    top_layer_.push_back(&element);
+    if (change_observer) change_observer->top_layer_changed(element);
+}
+
+void Document::remove_from_top_layer(Element& element) {
+    auto it = std::find(top_layer_.begin(), top_layer_.end(), &element);
+    if (it == top_layer_.end()) return;
+    top_layer_.erase(it);
+    if (change_observer) change_observer->top_layer_changed(element);
+}
+
+bool Document::is_inert(const Node& node) const {
+    const Element* dialog = blocking_dialog();
+    if (!dialog) return false;
+    for (const Node* n = &node; n; n = n->flat_parent())
+        if (n == dialog) return false;
+    return true;
 }
 
 void Text::set_data(std::u32string d) {

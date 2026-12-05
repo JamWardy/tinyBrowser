@@ -347,6 +347,10 @@ DisplayList paint_tree(const BlockBox& root, double viewport_width, double viewp
     }
     g_skip_background = source;
     paint_context(root, list);
+    // Then the top layer, in order, each a stacking context (CSS
+    // Positioned Layout 4 section 4).
+    for (const auto& child : root.children)
+        if (child->in_top_layer()) paint_context(*child, list);
     return list;
 }
 

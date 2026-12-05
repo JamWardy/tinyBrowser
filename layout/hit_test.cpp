@@ -112,11 +112,22 @@ double x_of(const BlockBox& editor, const Line& line, size_t offset) {
 }  // namespace
 
 const dom::Node* node_at(const BlockBox& root, double x, double y, double scroll_y, double viewport_height) {
-    return hit_context(root, x, y, 0, View{scroll_y, viewport_height});
+    View view{scroll_y, viewport_height};
+    // The top layer first, topmost first. A modal dialog makes all but
+    // itself inert, so nothing under its ::backdrop is hit (HTML 6.3).
+    const dom::Element* blocking = root.element ? root.element->document().blocking_dialog() : nullptr;
+    for (auto it = root.children.rbegin(); it != root.children.rend(); ++it) {
+        const BlockBox& b = **it;
+        if (!b.in_top_layer()) continue;
+        if (const dom::Node* n = hit_context(b, x, y, 0, view)) return n;
+        if (b.pseudo == BlockBox::Pseudo::Backdrop && b.element == blocking) return nullptr;
+    }
+    if (blocking) return nullptr;
+    return hit_context(root, x, y, 0, view);
 }
 
 const BlockBox* box_for(const BlockBox& box, const dom::Element& element) {
-    if (box.element == &element) return &box;
+    if (box.element == &element && box.pseudo == BlockBox::Pseudo::None) return &box;
     const BlockBox* found = nullptr;
     for_each_child(box, [&](const BlockBox& child) {
         if (!found) found = box_for(child, element);

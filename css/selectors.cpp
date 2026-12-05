@@ -3,6 +3,7 @@
 
 #include "css/selectors.h"
 
+#include "dialog/dialog_element.h"
 #include "forms/elements.h"
 
 #include <algorithm>
@@ -228,6 +229,7 @@ private:
         std::u32string name = lowered(t->value);
         if (name == U"placeholder" || name == U"-webkit-input-placeholder") return U"placeholder";
         if (name == U"-internal-inner-editor" || name == U"-internal-menu-list-inner") return name;
+        if (name == U"backdrop") return name;
         return std::nullopt;
     }
 
@@ -247,7 +249,7 @@ private:
                 {U"placeholder-shown", K::PlaceholderShown}, {U"required", K::Required},
                 {U"optional", K::Optional}, {U"read-only", K::ReadOnly}, {U"read-write", K::ReadWrite},
                 {U"valid", K::Valid}, {U"invalid", K::Invalid}, {U"user-valid", K::UserValid},
-                {U"user-invalid", K::UserInvalid},
+                {U"user-invalid", K::UserInvalid}, {U"modal", K::Modal},
             };
             for (auto [name, kind] : names)
                 if (iequals(t->value, name)) return PseudoClass{kind, {}, nullptr};
@@ -463,6 +465,11 @@ bool matches_simple(const SimpleSelector& simple, const dom::Element& e) {
     case K::Invalid: return forms::validity_applies(e) && !forms::is_valid(e);
     case K::UserValid: return forms::user_validity(e) && forms::is_valid(e);
     case K::UserInvalid: return forms::user_validity(e) && !forms::is_valid(e);
+    // A dialog shown with showModal() (Selectors 4 section 9.9).
+    case K::Modal: {
+        auto* d = dynamic_cast<const dialog::DialogElement*>(&e);
+        return d && d->is_modal;
+    }
     case K::Not: return !matches_any(*p.list, e);
     case K::Is:
     case K::Where: return matches_any(*p.list, e);
@@ -517,7 +524,12 @@ std::optional<SelectorList> parse_selector_list(const std::vector<ComponentValue
 
 void set_match_record(MatchRecord* r) { record = r; }
 
-bool matches(const ComplexSelector& selector, const dom::Element& element, bool user_agent) {
+bool matches(const ComplexSelector& selector, const dom::Element& element, bool user_agent,
+             std::u32string_view pseudo) {
+    if (selector.pseudo_element == U"backdrop" || !pseudo.empty()) {
+        if (selector.pseudo_element != pseudo) return false;
+        return selector.compounds[0].empty() ? selector.compounds.size() == 1 : matches_from(selector, 0, element);
+    }
     const dom::Element* host = element.shadow_host();
     if (!selector.pseudo_element.empty()) {
         if (!host || element.shadow_pseudo() != selector.pseudo_element) return false;

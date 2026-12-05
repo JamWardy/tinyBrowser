@@ -25,7 +25,7 @@ SRCS = main.cpp \
        js/builtins/collections.cpp js/builtins/promise.cpp js/builtins/json.cpp js/builtins/date.cpp \
        js/builtins/regexp.cpp \
        bindings/support.cpp bindings/script_host.cpp bindings/events.cpp bindings/dom_impl.cpp bindings/html_impl.cpp \
-       bindings/window.cpp bindings/blob.cpp bindings/images.cpp build/bindings/generated.cpp \
+       bindings/window.cpp bindings/blob.cpp bindings/images.cpp bindings/dialogs.cpp build/bindings/generated.cpp \
        css/tokeniser.cpp css/parser.cpp css/selectors.cpp css/properties.cpp \
        css/cascade.cpp css/style_engine.cpp css/hints.cpp css/grid_values.cpp \
        layout/box_tree.cpp layout/layout.cpp layout/flex.cpp layout/grid.cpp layout/table.cpp layout/replaced.cpp layout/hit_test.cpp layout/positioned.cpp layout/stacking.cpp \

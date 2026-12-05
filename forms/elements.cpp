@@ -5,6 +5,7 @@
 #include <functional>
 #include <string>
 
+#include "dialog/dialog_element.h"
 #include "forms/validation.h"
 #include "images/image_element.h"
 
@@ -133,6 +134,7 @@ dom::Element* create_element(dom::Document& document, dom::Namespace ns, const s
         if (name == U"option") return document.create<OptionElement>(ns, name);
         if (name == U"button") return document.create<ButtonElement>(ns, name);
         if (name == U"img") return document.create<images::ImageElement>(ns, name);
+        if (name == U"dialog") return document.create<dialog::DialogElement>(ns, name);
     }
     return document.create<dom::Element>(ns, name);
 }

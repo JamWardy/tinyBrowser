@@ -322,13 +322,6 @@ void ScriptHost::schedule_drain() {
 // so input can come between them.
 void ScriptHost::drain_tasks() {
     if (tasks_.empty()) return;
-    if (paused) {
-        auto token = alive_token_;
-        platform::schedule(0.05, [this, token] {
-            if (*token) drain_tasks();
-        });
-        return;
-    }
     std::function<void()> task = std::move(tasks_.front());
     tasks_.pop_front();
     auto token = alive_token_;

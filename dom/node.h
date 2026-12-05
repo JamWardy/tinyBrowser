@@ -38,6 +38,8 @@ public:
     virtual void child_inserted(Node& parent, Node& child) = 0;
     virtual void child_removed(Node& parent) = 0;
     virtual void text_changed(Text& text) = 0;
+    // An element went into the document's top layer or out of it.
+    virtual void top_layer_changed(Element& element) = 0;
 };
 
 class Node : public EventTarget {
@@ -137,6 +139,9 @@ public:
     void set_attribute(const std::u32string& name, const std::u32string& value);
     void remove_attribute(const std::u32string& name);
     virtual void attribute_changed(const std::u32string& name) { (void)name; }
+    // Taken out of the top layer because it left the document, as a
+    // dialog's removing steps do.
+    virtual void left_top_layer_on_removal() {}
 
     // A template's contents, which its children are parsed into.
     DocumentFragment* template_contents() const { return template_contents_; }
@@ -235,6 +240,19 @@ public:
         focus_visible_ = element && visible;
     }
 
+    // The top layer (CSS Positioned Layout 4 section 3): elements drawn
+    // over the page in this order, the last on top. Only modal dialogs
+    // go in it here.
+    const std::vector<Element*>& top_layer() const { return top_layer_; }
+    bool in_top_layer(const Element& element) const;
+    void add_to_top_layer(Element& element);
+    void remove_from_top_layer(Element& element);
+    // The dialog blocking the document, if any: the topmost in its top
+    // layer (HTML 6.3.1). All but it and its flat tree descendants are
+    // inert.
+    Element* blocking_dialog() const { return top_layer_.empty() ? nullptr : top_layer_.back(); }
+    bool is_inert(const Node& node) const;
+
     // The Window, for an event's path from the document.
     EventTarget* window = nullptr;
     // Told of changes to its nodes; set by the renderer's style engine.
@@ -252,6 +270,7 @@ private:
     std::vector<std::unique_ptr<Node>> nodes_;
     Element* focused_ = nullptr;
     bool focus_visible_ = false;
+    std::vector<Element*> top_layer_;
 };
 
 }  // namespace dom

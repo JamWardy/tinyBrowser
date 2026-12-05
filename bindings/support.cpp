@@ -106,6 +106,7 @@ js::Value wrap_node(dom::Node* node) {
                 {U"option", &kInfo_HTMLOptionElement},  {U"label", &kInfo_HTMLLabelElement},
                 {U"script", &kInfo_HTMLScriptElement},  {U"img", &kInfo_HTMLImageElement},
                 {U"template", &kInfo_HTMLTemplateElement}, {U"fieldset", &kInfo_HTMLFieldSetElement},
+                {U"dialog", &kInfo_HTMLDialogElement},
             };
             info = &kInfo_HTMLElement;
             for (auto [name, i] : elements)

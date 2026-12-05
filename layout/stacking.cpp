@@ -26,6 +26,8 @@ bool is_ancestor(const BlockBox& a, const BlockBox& b) {
 
 void collect(const BlockBox& box, std::vector<const BlockBox*>& layers) {
     for_each_child(box, [&](const BlockBox& child) {
+        // The top layer is painted after the root's stacking context.
+        if (child.in_top_layer()) return;
         if (is_layer(child)) {
             layers.push_back(&child);
             // A positioned box with z-index auto paints as if it made a
@@ -53,7 +55,7 @@ const BlockBox* containing_box(const BlockBox& box) {
 
 bool creates_stacking_context(const BlockBox& box) {
     const auto& s = *box.style;
-    if (!box.parent) return true;
+    if (!box.parent || box.in_top_layer()) return true;
     // CSS Color 4's opacity.
     if (s.opacity < 1) return true;
     switch (s.position) {

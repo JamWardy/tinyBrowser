@@ -112,6 +112,9 @@ struct Marker {
 // 2.1 section 9.2.1.1 makes it.
 struct BlockBox {
     const dom::Element* element = nullptr;  // null when anonymous
+    // A pseudo-element's box: its element is its originating element.
+    enum class Pseudo { None, Backdrop };
+    Pseudo pseudo = Pseudo::None;
     const css::ComputedStyle* style = nullptr;
     std::unique_ptr<css::ComputedStyle> own_style;  // an anonymous box's
 
@@ -208,6 +211,10 @@ struct BlockBox {
     }
 
     bool is_anonymous() const { return element == nullptr; }
+    // Drawn over the page: an element in the top layer, or its ::backdrop.
+    bool in_top_layer() const {
+        return pseudo == Pseudo::Backdrop || (element && element->document().in_top_layer(*element));
+    }
     // Absolutely or fixed positioned: out of the flow, laid out against
     // its containing block after it.
     bool is_out_of_flow() const {
@@ -222,8 +229,11 @@ struct BlockBox {
 // element's block, or null if it makes no box. Boxes of the old tree
 // whose elements' reattach flags are clear are kept; the flags are
 // cleared after.
+// Each element in the top layer has its boxes beside the root
+// element's, last in the root box's children, after its ::backdrop's
+// (CSS Positioned Layout 4 section 3).
 std::unique_ptr<BlockBox> build_box_tree(dom::Document& document, const css::StyleMap& styles,
-                                         std::unique_ptr<BlockBox> old);
+                                         const css::PseudoStyles& pseudo, std::unique_ptr<BlockBox> old);
 
 // Its border box on the page: its position added to its parents', with
 // relative offsets, as if the page weren't scrolled.

@@ -51,7 +51,7 @@ public:
     void visit(BlockBox& box) {
         if (box.is_out_of_flow()) place(box);
         offset(box);
-        if (box.element) blocks_[box.element] = &box;
+        if (box.element && box.pseudo == BlockBox::Pseudo::None) blocks_[box.element] = &box;
         if (!box.inline_pieces.empty()) {
             paint::Rect at = page_rect(box);
             for (const InlinePiece& piece : box.inline_pieces) {
@@ -123,6 +123,9 @@ private:
     // initial containing block.
     paint::Rect containing_block(const BlockBox& box) {
         paint::Rect viewport{0, 0, vw_, vh_};
+        // In the top layer, an absolute box's is the initial containing
+        // block (CSS Positioned Layout 4 section 3.1).
+        if (box.in_top_layer()) return viewport;
         bool fixed = box.style->position == css::Position::Fixed;
         for (const dom::Node* n = box.element->flat_parent(); n; n = n->flat_parent()) {
             const dom::Element* e = n->as_element();
@@ -149,8 +152,10 @@ private:
         double cbx = cb.x - parent.x, cby = cb.y - parent.y;
         auto left = resolve(s.inset[kLeft], cb.width), right = resolve(s.inset[kRight], cb.width);
         auto top = resolve(s.inset[kTop], cb.height), bottom = resolve(s.inset[kBottom], cb.height);
-        double static_left = box.static_x - cbx;
-        double static_top = box.static_y - cby;
+        // In the top layer, its static position is the containing block's
+        // corner.
+        double static_left = box.in_top_layer() ? 0 : box.static_x - cbx;
+        double static_top = box.in_top_layer() ? 0 : box.static_y - cby;
         auto ml = resolve(s.margin[kLeft], cb.width), mr = resolve(s.margin[kRight], cb.width);
         auto mt = resolve(s.margin[kTop], cb.width), mb = resolve(s.margin[kBottom], cb.width);
 

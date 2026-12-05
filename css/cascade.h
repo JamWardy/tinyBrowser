@@ -52,9 +52,12 @@ using StyleMap = std::unordered_map<const dom::Element*, std::unique_ptr<Compute
 // An element's computed style, from the default style sheet, its
 // presentational hints, the page's style sheets in order, and its style
 // attribute. The root's own font size is used for rem, and its own
-// parent is an initial style.
+// parent is an initial style. With `pseudo`, the style of that
+// pseudo-element of it, from the style sheets' rules for it alone, or
+// null if none applies.
 std::unique_ptr<ComputedStyle> compute_style(const dom::Element& element, const ComputedStyle& parent,
                                              const std::vector<const StyleSheet*>& author_sheets,
-                                             double root_font_size, double viewport_width, double viewport_height);
+                                             double root_font_size, double viewport_width, double viewport_height,
+                                             std::u32string_view pseudo = {});
 
 }  // namespace css

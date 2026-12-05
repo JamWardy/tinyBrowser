@@ -203,9 +203,12 @@ public:
     Cascade(const std::vector<const StyleSheet*>& sheets, double root_font_size, double vw, double vh)
         : sheets_(sheets), vw_(vw), vh_(vh), root_font_size_(root_font_size) {}
 
-    std::unique_ptr<ComputedStyle> compute(const dom::Element& element, const ComputedStyle& parent) {
+    std::unique_ptr<ComputedStyle> compute(const dom::Element& element, const ComputedStyle& parent,
+                                           std::u32string_view pseudo) {
         auto style = std::make_unique<ComputedStyle>();
-        std::vector<Matched> matched = match(element);
+        std::vector<Matched> matched = match(element, pseudo);
+        // A pseudo-element no rule styles has no style, and no box.
+        if (!pseudo.empty() && matched.empty()) return nullptr;
         // Lowest first, so a later entry for a property replaces an
         // earlier one.
         std::stable_sort(matched.begin(), matched.end(),
@@ -250,6 +253,11 @@ public:
         if (style->outline_style == OutlineStyle::None) style->outline_width = 0;
         style->has_viewport_units = used_viewport;
         style->original_display = style->display;
+        // In the top layer, it's positioned whatever it says (CSS
+        // Positioned Layout 4 section 3.1).
+        if (pseudo.empty() && element.document().in_top_layer(element) && style->position != Position::Absolute &&
+            style->position != Position::Fixed)
+            style->position = Position::Absolute;
         if (style->position == Position::Absolute || style->position == Position::Fixed)
             style->display = blockified(style->display);
         hints_.clear();
@@ -304,14 +312,15 @@ private:
         style.custom.map = std::make_shared<const CustomMap>(std::move(custom));
     }
 
-    std::vector<Matched> match(const dom::Element& element) {
+    std::vector<Matched> match(const dom::Element& element, std::u32string_view pseudo) {
         std::vector<Matched> matched;
         int order = 0;
         auto add_rules = [&](const StyleSheet& sheet) {
             for (const StyleRule& rule : sheet.rules) {
                 std::optional<Specificity> best;
                 for (const ComplexSelector& selector : rule.selectors)
-                    if (matches(selector, element, sheet.origin == Origin::UserAgent)) best = std::max(best.value_or(Specificity{}), specificity(selector));
+                    if (matches(selector, element, sheet.origin == Origin::UserAgent, pseudo))
+                        best = std::max(best.value_or(Specificity{}), specificity(selector));
                 if (best) {
                     for (const auto& d : rule.declarations)
                         matched.push_back({{origin_importance(sheet.origin, d.important), false, *best, order}, sheet.origin, &d});
@@ -320,6 +329,10 @@ private:
             }
         };
         add_rules(user_agent_style_sheet());
+        if (!pseudo.empty()) {
+            for (const StyleSheet* sheet : sheets_) add_rules(*sheet);
+            return matched;
+        }
 
         // Presentational hints: author level, zero specificity, before
         // the page's own rules.
@@ -400,8 +413,9 @@ const StyleSheet& user_agent_style_sheet() {
 
 std::unique_ptr<ComputedStyle> compute_style(const dom::Element& element, const ComputedStyle& parent,
                                              const std::vector<const StyleSheet*>& author_sheets,
-                                             double root_font_size, double viewport_width, double viewport_height) {
-    return Cascade(author_sheets, root_font_size, viewport_width, viewport_height).compute(element, parent);
+                                             double root_font_size, double viewport_width, double viewport_height,
+                                             std::u32string_view pseudo) {
+    return Cascade(author_sheets, root_font_size, viewport_width, viewport_height).compute(element, parent, pseudo);
 }
 
 }  // namespace css
