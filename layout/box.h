@@ -109,6 +109,8 @@ struct BlockBox {
     std::vector<std::unique_ptr<BlockBox>> atomic_boxes;
     std::vector<Decoration> decorations;  // passed on to its text
     int list_ordinal = 0;                 // a list item's number
+    // The icon a broken img's fallback shows, drawn as a control is.
+    bool broken_image_icon = false;
 
     // Set by layout, in page coordinates once it's done: the border box,
     // the used margins, borders and padding, the lines if it holds

@@ -9,6 +9,10 @@
 #include "dom/event_target.h"
 #include "net/url.h"
 
+namespace images {
+class Loader;
+}
+
 namespace dom {
 
 enum class Namespace { None, Html, Svg, MathMl, XLink, Xml, Xmlns };
@@ -205,6 +209,8 @@ public:
 
     // The Window, for an event's path from the document.
     EventTarget* window = nullptr;
+    // Loads its img elements' images; set by its scripts.
+    images::Loader* image_loader = nullptr;
     EventTarget* event_parent() override { return window; }
     // The first title element's text, with whitespace stripped and
     // collapsed, as the HTML spec's document.title does.

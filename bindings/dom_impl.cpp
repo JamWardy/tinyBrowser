@@ -5,7 +5,7 @@
 #include <algorithm>
 #include <map>
 
-#include "bindings/page.h"
+#include "bindings/script_host.h"
 #include "build/bindings/impl.h"
 #include "css/selectors.h"
 #include "html/tree_builder.h"
@@ -84,7 +84,7 @@ bool matches_any(const css::SelectorList& list, const dom::Element& e) {
 }
 
 void inserted(Node& node) {
-    if (node.is_connected() && current_page()) current_page()->node_inserted(node);
+    if (node.is_connected() && current_script_host()) current_script_host()->node_inserted(node);
 }
 
 // ---- Mutation (DOM 4.2.3) ----
@@ -593,7 +593,7 @@ Node* Document_adoptNode(dom::Document& self, Node* node) {
     return node;
 }
 Location* Document_get_location(dom::Document& self) {
-    return current_page() && current_page()->document == &self ? &current_page()->location : nullptr;
+    return current_script_host() && current_script_host()->document == &self ? &current_script_host()->location : nullptr;
 }
 std::u16string Document_get_title(dom::Document& self) { return from_dom(self.title()); }
 void Document_set_title(dom::Document& self, std::u16string value) {
@@ -638,7 +638,7 @@ HTMLCollection* Document_get_forms(dom::Document& self) {
     });
 }
 std::u16string Document_get_readyState(dom::Document& self) {
-    Page* p = current_page();
+    ScriptHost* p = current_script_host();
     return p && p->document == &self ? p->ready_state : u"complete";
 }
 std::u16string Document_get_visibilityState(dom::Document&) { return u"visible"; }
@@ -647,7 +647,7 @@ dom::Element* Document_get_activeElement(dom::Document& self) {
     return self.focused() ? self.focused() : Document_get_body(self);
 }
 Window* Document_get_defaultView(dom::Document& self) {
-    Page* p = current_page();
+    ScriptHost* p = current_script_host();
     return p && p->document == &self ? &p->window : nullptr;
 }
 bool Document_hasFocus(dom::Document&) { return true; }
@@ -804,14 +804,14 @@ void CharacterData_set_data(Node& self, std::u16string value) {
 uint32_t CharacterData_get_length(Node& self) { return static_cast<uint32_t>(text_content_of(self).size()); }
 void CharacterData_appendData(Node& self, std::u16string data) { CharacterData_set_data(self, text_content_of(self) + data); }
 dom::Text* Text_construct(std::u16string data) {
-    Page* p = current_page();
+    ScriptHost* p = current_script_host();
     return p->document->create<dom::Text>(to_dom(data));
 }
 dom::Comment* Comment_construct(std::u16string data) {
-    Page* p = current_page();
+    ScriptHost* p = current_script_host();
     return p->document->create<dom::Comment>(to_dom(data));
 }
-dom::DocumentFragment* DocumentFragment_construct() { return current_page()->document->create<dom::DocumentFragment>(); }
+dom::DocumentFragment* DocumentFragment_construct() { return current_script_host()->document->create<dom::DocumentFragment>(); }
 std::u16string Text_get_wholeText(dom::Text& self) {
     Node* start = &self;
     while (start->previous_sibling() && start->previous_sibling()->type() == Type::Text) start = start->previous_sibling();

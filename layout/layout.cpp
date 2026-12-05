@@ -862,6 +862,18 @@ BlockResult layout_block(BlockBox& box, double cb_width, std::optional<double> c
         }
 
     double h = height ? *height : natural ? *natural : content.height;
+    // aspect-ratio with an auto height: the height from the width, kept
+    // from going below the content's while min-height is auto and it
+    // doesn't scroll (CSS Box Sizing 4 sections 4.1 and 4.3).
+    if (!height && s.aspect_ratio) {
+        const css::PreferredRatio& r = *s.aspect_ratio;
+        double from_ratio = s.box_sizing == css::BoxSizing::BorderBox && !r.natural_first
+                                ? std::max(0.0, box.width / r.value - frame_v)
+                                : box.content_width() / r.value;
+        bool automatic_minimum = std::holds_alternative<css::Auto>(s.min_height) &&
+                                 s.overflow_x == css::Overflow::Visible && s.overflow_y == css::Overflow::Visible;
+        h = automatic_minimum ? std::max(from_ratio, content.height) : from_ratio;
+    }
     if (size && size->height) h = *height;
     else if (auto max = resolve(s.max_height, cb_height); max && h > content_of(*max)) h = content_of(*max);
     if (auto min = resolve(s.min_height, cb_height); min && h < content_of(*min)) h = content_of(*min);

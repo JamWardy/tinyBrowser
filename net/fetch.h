@@ -3,6 +3,8 @@
 // WHATWG Fetch's main fetch: what a request may do across origins,
 // CORS and its preflights, and redirects, in front of the HTTP client.
 
+#include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -16,9 +18,27 @@ struct CorsError : NetworkError {
     using NetworkError::NetworkError;
 };
 
-// Fetches the request as its mode says, following redirects. Throws
-// NetworkError, or CorsError.
-Response fetch(Request request);
+// What main fetch needs of the blobs the browser holds: a blob's bytes
+// and type by its id, and the blob URL store. Called on the network
+// thread.
+struct Blob {
+    std::shared_ptr<const std::string> bytes;
+    std::string type;
+};
+class BlobStore {
+public:
+    virtual ~BlobStore() = default;
+    virtual std::optional<Blob> blob(const std::string& uuid) const = 0;
+    // The blob a blob: URL names, its fragment ignored (File API's
+    // "resolve a blob URL"), if the origin asking made it: blob URLs
+    // are partitioned by storage key, which here is the origin. A
+    // navigation, which passes none, may use any (File API 8.3.2).
+    virtual std::optional<Blob> resolve_url(const Url& url, const std::optional<std::string>& origin) const = 0;
+};
+
+// Fetches the request as its mode says, following redirects, with the
+// browser's blobs. Throws NetworkError, or CorsError.
+Response fetch(Request request, const BlobStore& blobs);
 
 // ---- Fetch's definitions, which fetch() and Headers need too ----
 

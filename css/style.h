@@ -140,6 +140,18 @@ struct GridSpan {
 };
 using GridLine = std::variant<GridLineAuto, GridLineAt, GridSpan>;
 
+// aspect-ratio (CSS Box Sizing 4 section 4.1): none is auto. A ratio
+// with natural_first is "auto && <ratio>": a replaced element with a
+// natural ratio uses that instead. A degenerate ratio is auto.
+struct PreferredRatio {
+    double value;  // width / height
+    bool natural_first;
+    bool operator==(const PreferredRatio&) const = default;
+};
+using AspectRatio = std::optional<PreferredRatio>;
+
+enum class ObjectFit { Fill, Contain, Cover, None, ScaleDown };
+
 // Sides in CSS's order: top, right, bottom, left.
 enum Side { kTop, kRight, kBottom, kLeft };
 
@@ -166,6 +178,8 @@ struct ComputedStyle {
     LengthPercentageAuto min_width = Auto{}, min_height = Auto{};
     MaxSize max_width = None{}, max_height = None{};
     BoxSizing box_sizing = BoxSizing::ContentBox;
+    AspectRatio aspect_ratio;
+    ObjectFit object_fit = ObjectFit::Fill;
 
     // In pixels, and 0 where the style is none.
     double outline_width = 3;

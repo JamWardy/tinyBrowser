@@ -13,6 +13,7 @@
 #include <memory>
 #include <variant>
 
+#include "browser/blobs.h"
 #include "browser/network.h"
 #include "browser/site.h"
 #include "build/ipc/page.h"
@@ -33,8 +34,15 @@ struct RendererProcess {
     std::optional<std::string> site;
     std::shared_ptr<ipc::Channel> channel;
     ipc::RendererRemote remote;
-    // Its font ids, and the browser's for each.
+    // Its font and image ids, and the browser's for each.
     std::map<paint::FontId, paint::FontId> fonts;
+    std::map<paint::ImageId, paint::ImageId> images;
+
+    void remove_images() {
+        for (const auto& [mine, browsers] : images) platform::remove_image(browsers);
+        images.clear();
+    }
+    ~RendererProcess() { remove_images(); }
 };
 
 // Starts this binary again as a renderer, with the other end of a socket
@@ -67,7 +75,7 @@ std::unique_ptr<RendererProcess> launch(std::optional<std::string> site, bool pr
         return nullptr;
     }
     auto channel = ipc::Channel::open(fds[0]);
-    return std::unique_ptr<RendererProcess>(new RendererProcess{pid, std::move(site), channel, ipc::RendererRemote(channel), {}});
+    return std::unique_ptr<RendererProcess>(new RendererProcess{pid, std::move(site), channel, ipc::RendererRemote(channel), {}, {}});
 }
 
 bool is_ascii_digit(char c) { return c >= '0' && c <= '9'; }
@@ -91,13 +99,13 @@ std::optional<net::Url> fix_up(const std::string& typed) {
     return net::parse_url(util::utf8_decode(has_scheme ? text : "http://" + text));
 }
 
-class Browser : public platform::Page, public ipc::RendererHost {
+class Browser : public platform::WindowClient, public ipc::RendererHost {
 public:
     explicit Browser(bool print_bytecode) : print_bytecode_(print_bytecode) {}
 
     void open(net::Request request) { navigate(std::move(request), NewEntry{false}); }
 
-    // ---- platform::Page: the window ----
+    // ---- platform::WindowClient: the window ----
 
     void layout(double width, double height) override {
         if (width == width_ && height == height_) return;
@@ -163,20 +171,45 @@ public:
 
     // ---- ipc::RendererHost: what the renderer asks for ----
 
-    void Frame(std::vector<paint::Command> list, std::vector<ipc::Font> fonts, double height, bool new_document) override {
-        for (const ipc::Font& f : fonts)
-            renderer_->fonts[f.id] =
-                platform::font_for(f.request.families, f.request.size, f.request.weight, f.request.italic);
-        for (paint::Command& command : list)
-            if (auto* text = std::get_if<paint::DrawText>(&command)) {
-                auto it = renderer_->fonts.find(text->font);
-                if (it == renderer_->fonts.end()) throw ipc::BadMessage("a font it never sent");
-                text->font = it->second;
-            }
+    void Frame(std::vector<paint::Command> list, std::vector<ipc::Font> fonts, std::vector<ipc::Image> images,
+               double height, bool new_document) override {
+        take_resources(fonts, images, new_document);
+        map_ids(list);
         frame_ = std::move(list);
         page_height_ = height;
         if (new_document) platform::page_changed();
         else platform::page_updated();
+    }
+
+    // A display list's new fonts and images, made the browser's own.
+    void take_resources(const std::vector<ipc::Font>& fonts, std::vector<ipc::Image>& images, bool new_document) {
+        for (const ipc::Font& f : fonts)
+            renderer_->fonts[f.id] =
+                platform::font_for(f.request.families, f.request.size, f.request.weight, f.request.italic);
+        if (new_document) renderer_->remove_images();
+        for (ipc::Image& image : images) {
+            if (image.width <= 0 || image.height <= 0 ||
+                image.pixels.size() != static_cast<size_t>(image.width) * static_cast<size_t>(image.height) * 4)
+                throw ipc::BadMessage("an image whose pixels don't fit its size");
+            if (renderer_->images.count(image.id)) throw ipc::BadMessage("an image id sent twice");
+            renderer_->images[image.id] = platform::add_image({image.width, image.height, std::move(image.pixels)});
+        }
+    }
+
+    // The renderer's font and image ids in a display list, as the
+    // browser's.
+    void map_ids(std::vector<paint::Command>& list) {
+        for (paint::Command& command : list) {
+            if (auto* text = std::get_if<paint::DrawText>(&command)) {
+                auto it = renderer_->fonts.find(text->font);
+                if (it == renderer_->fonts.end()) throw ipc::BadMessage("a font it never sent");
+                text->font = it->second;
+            } else if (auto* image = std::get_if<paint::DrawImage>(&command)) {
+                auto it = renderer_->images.find(image->image);
+                if (it == renderer_->images.end()) throw ipc::BadMessage("an image it never sent");
+                image->image = it->second;
+            }
+        }
     }
 
     void SetTitle(std::string title) override { platform::set_title(title); }
@@ -206,12 +239,24 @@ public:
     void HistoryGo(int delta) override { traverse(static_cast<long>(index_) + delta); }
     void HistoryLength(std::function<void(int)> reply) override { reply(static_cast<int>(entries_.size())); }
 
-    void Fetch(net::Request request, std::function<void(std::optional<net::Response>, std::string, bool)> reply) override {
+    void Fetch(net::Request request, std::function<void(ipc::FetchResult)> reply) override {
         check_origin(request.origin, false);
-        browser::fetch(std::move(request), [reply](FetchResult result) {
-            reply(std::move(result.response), std::move(result.error), result.cors);
-        });
+        if (request.body && !blobs_.owns_body(renderer_->pid, *request.body))
+            throw ipc::BadMessage("a body naming a blob it doesn't hold");
+        browser::fetch(std::move(request), blobs_, reply);
     }
+
+    void RegisterBlob(std::string uuid, std::string type, std::vector<ipc::BlobItem> items) override {
+        blobs_.register_blob(renderer_->pid, uuid, type, items);
+    }
+    void ReleaseBlob(std::string uuid) override { blobs_.release_blob(renderer_->pid, uuid); }
+    void ReadBlob(std::string uuid, std::function<void(std::string)> reply) override {
+        reply(blobs_.read_blob(renderer_->pid, uuid));
+    }
+    void RegisterBlobURL(net::Url url, std::string uuid) override {
+        blobs_.register_url(renderer_->pid, url, uuid, origin_);
+    }
+    void RevokeBlobURL(net::Url url) override { blobs_.revoke_url(renderer_->pid, url, origin_); }
 
     void RunModalAlertDialog(std::string message, std::function<void()> reply) override {
         platform::alert(dialog_title(), message);
@@ -259,13 +304,13 @@ private:
     // Fetches the page on the network thread; the latest navigation wins.
     void navigate(net::Request request, HistoryChange change) {
         int id = ++navigation_;
-        browser::fetch(request, [this, id, request, change](FetchResult result) {
+        browser::fetch(request, blobs_, [this, id, request, change](ipc::FetchResult result) {
             if (id == navigation_) commit(request, change, std::move(result));
         });
     }
 
     // The reply's entry, its renderer, and the document sent to it.
-    void commit(const net::Request& request, const HistoryChange& change, FetchResult result) {
+    void commit(const net::Request& request, const HistoryChange& change, ipc::FetchResult result) {
         if (auto* existing = std::get_if<ExistingEntry>(&change)) {
             index_ = existing->index;
         } else {
@@ -279,19 +324,23 @@ private:
             }
         }
         document_id_ = entries_[index_].document_id;
+        auto* response = std::get_if<net::Response>(&result);
         std::optional<std::string> site;
-        if (result.response) site = site_for(result.response->url);
+        if (response) site = site_for(response->url);
         if (!renderer_ || renderer_->site != site) switch_renderer(site);
+        else blobs_.document_gone(renderer_->pid);
         if (!renderer_) return;
-        if (result.response) {
-            origin_ = net::serialise_origin(result.response->url);
-            platform::set_url(result.response->url.serialise());
-            renderer_->remote.CommitNavigation(result.response->url, result.response->header("Content-Type").value_or(""),
-                                               result.response->body);
+        if (response) {
+            origin_ = net::serialise_origin(response->url);
+            platform::set_url(response->url.serialise());
+            renderer_->remote.CommitNavigation(response->url, response->header("Content-Type"),
+                                               response->body);
         } else {
             origin_ = net::serialise_origin(request.url);
             platform::set_url(request.url.serialise());
-            renderer_->remote.CommitFailedNavigation(request.url, result.error);
+            auto* cors = std::get_if<ipc::CorsError>(&result);
+            renderer_->remote.CommitFailedNavigation(request.url,
+                                                     cors ? cors->message : std::get<ipc::NetworkError>(result).message);
         }
     }
 
@@ -324,6 +373,7 @@ private:
     // channel closes.
     void switch_renderer(std::optional<std::string> site) {
         if (renderer_) {
+            blobs_.renderer_gone(renderer_->pid);
             renderer_->channel->set_closed_handler(nullptr);
             renderer_->channel->close();
         }
@@ -371,6 +421,7 @@ private:
     // Drawn by the browser itself, as there's no renderer to draw it.
     void show_crash_page() {
         crashed_ = true;
+        if (renderer_) blobs_.renderer_gone(renderer_->pid);
         // The channel's own handler is running; the process goes after it.
         auto* dead = renderer_.release();
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -386,6 +437,7 @@ private:
     }
 
     bool print_bytecode_;
+    BlobRegistry blobs_;
     std::unique_ptr<RendererProcess> renderer_;
     bool crashed_ = false;
     std::vector<Entry> entries_;

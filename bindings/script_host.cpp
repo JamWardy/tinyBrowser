@@ -1,4 +1,4 @@
-#include "bindings/page.h"
+#include "bindings/script_host.h"
 
 #include <cmath>
 #include <cstdio>
@@ -13,7 +13,7 @@ namespace bindings {
 
 namespace {
 
-Page* g_page = nullptr;
+ScriptHost* g_script_host = nullptr;
 
 std::u16string lowered(std::u16string s) {
     for (char16_t& c : s)
@@ -35,19 +35,13 @@ std::u16string text_content(const dom::Node& node) {
     return out;
 }
 
-// A script's text: UTF-8 decode (Encoding 6), dropping a BOM.
-std::u16string utf8_decode(std::string_view body) {
-    if (body.starts_with("\xEF\xBB\xBF")) body.remove_prefix(3);
-    return from_dom(util::utf8_decode(body));
-}
-
 }  // namespace
 
-Page* current_page() { return g_page; }
+ScriptHost* current_script_host() { return g_script_host; }
 
-Page::Page(BrowserHooks& h) : hooks(h) {
-    g_page = this;
-    window.page = this;
+ScriptHost::ScriptHost(BrowserHooks& h) : hooks(h) {
+    g_script_host = this;
+    window.script_host = this;
     js::set_host(this);
     realm = js::create_realm([this](js::Realm*) -> js::Object* {
         // The global object, its prototype set once Window.prototype
@@ -73,22 +67,23 @@ Page::Page(BrowserHooks& h) : hooks(h) {
     });
 }
 
-Page::~Page() {
+ScriptHost::~ScriptHost() {
     *alive_token_ = false;
     static_cast<Wrapper*>(window.wrapper)->impl = nullptr;
     js::heap().remove_roots(roots_);
     clear_pins();
-    if (g_page == this) g_page = nullptr;
+    if (g_script_host == this) g_script_host = nullptr;
 }
 
 // ---- Loading ----
 
-void Page::document_created(dom::Document& d) {
+void ScriptHost::document_created(dom::Document& d) {
     document = &d;
     d.window = &window;
+    d.image_loader = this;
 }
 
-std::unique_ptr<dom::Document> Page::load(std::u32string input, net::Url url) {
+std::unique_ptr<dom::Document> ScriptHost::load(std::u32string input, net::Url url) {
     std::unique_ptr<dom::Document> doc = html::parse(std::move(input), std::move(url), this);
     forms::prepare(*doc);
     finish_parsing();
@@ -96,7 +91,7 @@ std::unique_ptr<dom::Document> Page::load(std::u32string input, net::Url url) {
 }
 
 // The end (13.2.7): the deferred scripts, DOMContentLoaded, then load.
-void Page::finish_parsing() {
+void ScriptHost::finish_parsing() {
     ready_state = u"interactive";
     for (size_t i = 0; i < deferred_.size(); i++) run_pending(deferred_[i]);
     deferred_.clear();
@@ -116,7 +111,7 @@ void Page::finish_parsing() {
 // A script's request (HTML 4.12.1.1): CORS for a module or with a
 // crossorigin attribute, whose use-credentials means include; no-cors,
 // with credentials, otherwise.
-net::Request Page::script_request(const net::Url& url, bool module, const std::optional<std::u32string>& crossorigin) {
+net::Request ScriptHost::script_request(const net::Url& url, bool module, const std::optional<std::u32string>& crossorigin) {
     net::Request request;
     request.url = url;
     request.origin = net::serialise_origin(document->url());
@@ -129,7 +124,7 @@ net::Request Page::script_request(const net::Url& url, bool module, const std::o
     return request;
 }
 
-std::optional<std::u16string> Page::fetch_script(dom::Element& script, net::Url& url, bool module) {
+std::optional<std::u16string> ScriptHost::fetch_script(dom::Element& script, net::Url& url, bool module) {
     auto src = script.attribute(U"src");
     auto parsed = net::parse_url(*src, &document->url());
     if (!parsed) return std::nullopt;
@@ -156,9 +151,9 @@ std::optional<std::u16string> Page::fetch_script(dom::Element& script, net::Url&
     }
 }
 
-void Page::script_end_tag(dom::Element& script) { prepare_script(script, true); }
+void ScriptHost::script_end_tag(dom::Element& script) { prepare_script(script, true); }
 
-void Page::node_inserted(dom::Node& node) {
+void ScriptHost::node_inserted(dom::Node& node) {
     std::vector<dom::Node*> stack{&node};
     while (!stack.empty()) {
         dom::Node* n = stack.back();
@@ -168,7 +163,7 @@ void Page::node_inserted(dom::Node& node) {
     }
 }
 
-void Page::prepare_script(dom::Element& script, bool parser_inserted) {
+void ScriptHost::prepare_script(dom::Element& script, bool parser_inserted) {
     if (started_scripts_.count(&script) || !script.is_connected()) return;
     std::u16string type = lowered(trim(from_dom(script.attribute(U"type").value_or(U""))));
     bool module = type == u"module";
@@ -217,12 +212,12 @@ void Page::prepare_script(dom::Element& script, bool parser_inserted) {
     });
 }
 
-void Page::run_pending(PendingScript& s) {
+void ScriptHost::run_pending(PendingScript& s) {
     if (s.module) run_module_source(s.source, s.url);
     else run_classic(s.source, s.url);
 }
 
-void Page::run_classic(const std::u16string& source, const std::u16string& url) {
+void ScriptHost::run_classic(const std::u16string& source, const std::u16string& url) {
     std::shared_ptr<const js::Program> program;
     try {
         program = js::parse_script(source, url);
@@ -241,7 +236,7 @@ void Page::run_classic(const std::u16string& source, const std::u16string& url) 
     if (script_depth_ == 0) perform_microtask_checkpoint();
 }
 
-void Page::run_module_source(const std::u16string& source, const std::u16string& url) {
+void ScriptHost::run_module_source(const std::u16string& source, const std::u16string& url) {
     std::shared_ptr<const js::Program> program;
     try {
         program = js::parse_module(source, url);
@@ -258,14 +253,14 @@ void Page::run_module_source(const std::u16string& source, const std::u16string&
     script_depth_--;
     // Errors in evaluating it are reported when its promise rejects.
     js::NativeFunction* on_error = js::make_function(u"", 1, [](js::NativeFunction&, js::Value, js::Args a, js::Object*) -> js::Value {
-        if (Page* p = current_page()) p->report_exception(js::arg(a, 0));
+        if (ScriptHost* p = current_script_host()) p->report_exception(js::arg(a, 0));
         return js::Value();
     });
     js::perform_promise_then(promise.as_object(), js::Value(), js::Value(on_error), nullptr);
     if (script_depth_ == 0) perform_microtask_checkpoint();
 }
 
-js::ModuleRecord* Page::load_module(const std::u16string& referrer_url, const std::u16string& specifier) {
+js::ModuleRecord* ScriptHost::load_module(const std::u16string& referrer_url, const std::u16string& specifier) {
     // Resolving a module specifier (HTML 8.1.5.3): a URL, or a path
     // starting /, ./ or ../, relative to the referrer.
     bool relative = specifier.starts_with(u"/") || specifier.starts_with(u"./") || specifier.starts_with(u"../");
@@ -307,12 +302,12 @@ js::ModuleRecord* Page::load_module(const std::u16string& referrer_url, const st
 
 // ---- The event loop (HTML 8.1.7.3) ----
 
-void Page::queue_task(std::function<void()> task) {
+void ScriptHost::queue_task(std::function<void()> task) {
     tasks_.push_back(std::move(task));
     schedule_drain();
 }
 
-void Page::schedule_drain() {
+void ScriptHost::schedule_drain() {
     if (drain_scheduled_) return;
     drain_scheduled_ = true;
     auto token = alive_token_;
@@ -325,7 +320,7 @@ void Page::schedule_drain() {
 
 // One task, then its microtasks and a rendering update; the rest later,
 // so input can come between them.
-void Page::drain_tasks() {
+void ScriptHost::drain_tasks() {
     if (tasks_.empty()) return;
     if (paused) {
         auto token = alive_token_;
@@ -343,15 +338,15 @@ void Page::drain_tasks() {
     if (!tasks_.empty()) schedule_drain();
 }
 
-void Page::after_task() {
+void ScriptHost::after_task() {
     perform_microtask_checkpoint();
     hooks.rendering_needed();
     if (js::heap().wants_collection()) js::heap().collect();
 }
 
-void Page::enqueue_job(js::Value job) { microtasks_.push_back(job); }
+void ScriptHost::enqueue_job(js::Value job) { microtasks_.push_back(job); }
 
-void Page::perform_microtask_checkpoint() {
+void ScriptHost::perform_microtask_checkpoint() {
     if (performing_checkpoint_) return;
     performing_checkpoint_ = true;
     while (!microtasks_.empty()) {
@@ -375,11 +370,11 @@ void Page::perform_microtask_checkpoint() {
     }
 }
 
-void Page::promise_rejected(js::Object* promise, bool handled) {
+void ScriptHost::promise_rejected(js::Object* promise, bool handled) {
     if (!handled) rejected_unhandled_.push_back(promise);
 }
 
-int Page::set_timer(js::Value handler, double ms, std::vector<js::Value> args, bool repeat) {
+int ScriptHost::set_timer(js::Value handler, double ms, std::vector<js::Value> args, bool repeat) {
     int id = next_timer_++;
     if (!std::isfinite(ms) || ms < 0) ms = 0;
     int nesting = timer_nesting_ + 1;
@@ -412,11 +407,11 @@ int Page::set_timer(js::Value handler, double ms, std::vector<js::Value> args, b
     return id;
 }
 
-void Page::clear_timer(int id) { timers_.erase(id); }
+void ScriptHost::clear_timer(int id) { timers_.erase(id); }
 
 // ---- Errors and the console ----
 
-void Page::call_reporting(js::Value f, js::Value this_value, js::Args args) {
+void ScriptHost::call_reporting(js::Value f, js::Value this_value, js::Args args) {
     script_depth_++;
     try {
         js::call(f, this_value, args);
@@ -426,7 +421,7 @@ void Page::call_reporting(js::Value f, js::Value this_value, js::Args args) {
     script_depth_--;
 }
 
-void Page::report_exception(js::Value error) {
+void ScriptHost::report_exception(js::Value error) {
     std::u16string text;
     if (error.is_object() && error.as_object()->kind() == js::ObjectKind::Error) {
         js::Value stack = error.as_object()->get(u"stack");
@@ -438,7 +433,7 @@ void Page::report_exception(js::Value error) {
     std::fflush(stdout);
 }
 
-std::u16string Page::inspect(js::Value v, int depth) {
+std::u16string ScriptHost::inspect(js::Value v, int depth) {
     try {
         if (v.is_string()) return depth ? u"'" + v.as_string()->text + u"'" : v.as_string()->text;
         if (v.is_symbol()) return u"Symbol(" + v.as_symbol()->description.value_or(u"") + u")";
@@ -481,7 +476,7 @@ std::u16string Page::inspect(js::Value v, int depth) {
     }
 }
 
-void Page::console_print(const char* level, const std::vector<js::Value>& args) {
+void ScriptHost::console_print(const char* level, const std::vector<js::Value>& args) {
     std::u16string line;
     size_t start = 0;
     // A format string's %s, %d, %i, %f, %o, %O and %c.

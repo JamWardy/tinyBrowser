@@ -3,6 +3,7 @@
 // The form elements, each a class of its own with the state the HTML
 // spec gives it, as Blink's HTMLInputElement and the rest are.
 
+#include <functional>
 #include <optional>
 #include <string>
 #include <vector>
@@ -18,8 +19,8 @@ class FormElement;
 dom::Element* create_element(dom::Document& document, dom::Namespace ns, const std::u32string& local_name);
 
 // Builds a new control's shadow tree and sets its state from its
-// attributes, once they're set: by the parser after the tag's
-// attributes, by scripts at once.
+// attributes, and starts an img's load, once they're set: by the parser
+// after the tag's attributes, by scripts at once.
 void element_created(dom::Element& element);
 // Once the page is parsed: textareas and selects take their state from
 // the children the parser added.
@@ -228,5 +229,10 @@ dom::Element* labeled_control(const dom::Element& label);
 
 // The HTML spec's "valid floating-point number", parsed.
 std::optional<double> parse_number(const std::u32string& s);
+// Each element in a tree, in tree order.
+void each_element(const dom::Node& root, const std::function<void(dom::Element&)>& visit);
+// HTML's rules for parsing non-negative integers, leading whitespace and
+// trailing junk allowed.
+std::optional<long> non_negative_integer(const std::u32string& s);
 
 }  // namespace forms

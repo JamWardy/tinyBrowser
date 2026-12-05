@@ -5,17 +5,18 @@ CXX ?= c++
 CXXFLAGS = -std=c++20 -Wall -Wextra -Wpedantic -g -I. -Ibuild
 # platform/ is Objective-C++, with ARC managing its Cocoa objects.
 OBJCXXFLAGS = $(CXXFLAGS) -fobjc-arc
-LDLIBS = -framework Cocoa -framework CoreText
+LDLIBS = -framework Cocoa -framework CoreText -framework ImageIO
 
 SRCS = main.cpp \
-       browser/browser.cpp browser/network.cpp browser/site.cpp \
-       renderer/renderer.cpp \
+       browser/browser.cpp browser/network.cpp browser/site.cpp browser/blobs.cpp \
+       renderer/renderer.cpp renderer/focus.cpp renderer/select_popup.cpp renderer/validation_bubble.cpp \
        ipc/channel.cpp build/ipc/page.cpp \
-       util/utf8.cpp \
+       util/utf8.cpp util/uuid.cpp \
        net/url.cpp net/http.cpp net/fetch.cpp \
        html/input.cpp html/tokeniser.cpp html/tree_builder.cpp \
        dom/node.cpp \
        forms/elements.cpp forms/validation.cpp forms/submit.cpp \
+       images/image_element.cpp \
        editing/editor.cpp \
        storage/storage.cpp \
        js/lexer.cpp js/parser.cpp js/value.cpp js/object.cpp js/runtime.cpp \
@@ -23,13 +24,13 @@ SRCS = main.cpp \
        js/builtins/core.cpp js/builtins/number.cpp js/builtins/string.cpp js/builtins/array.cpp \
        js/builtins/collections.cpp js/builtins/promise.cpp js/builtins/json.cpp js/builtins/date.cpp \
        js/builtins/regexp.cpp \
-       bindings/support.cpp bindings/page.cpp bindings/events.cpp bindings/dom_impl.cpp bindings/html_impl.cpp \
-       bindings/window.cpp build/bindings/generated.cpp \
+       bindings/support.cpp bindings/script_host.cpp bindings/events.cpp bindings/dom_impl.cpp bindings/html_impl.cpp \
+       bindings/window.cpp bindings/blob.cpp bindings/images.cpp build/bindings/generated.cpp \
        css/tokeniser.cpp css/parser.cpp css/selectors.cpp css/properties.cpp \
        css/cascade.cpp css/hints.cpp css/grid_values.cpp \
-       layout/box_tree.cpp layout/layout.cpp layout/flex.cpp layout/grid.cpp layout/table.cpp layout/hit_test.cpp \
+       layout/box_tree.cpp layout/layout.cpp layout/flex.cpp layout/grid.cpp layout/table.cpp layout/replaced.cpp layout/hit_test.cpp \
        paint/paint.cpp
-MMSRCS = platform/text.mm platform/draw.mm platform/window.mm
+MMSRCS = platform/text.mm platform/draw.mm platform/window.mm platform/image.mm
 
 # Objects and .d files go in build/, in the same folders as their sources.
 OBJS = $(SRCS:%.cpp=build/%.o) $(MMSRCS:%.mm=build/%.o)

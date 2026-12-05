@@ -356,6 +356,8 @@ std::string resource_kind(Destination destination) {
     switch (destination) {
     case Destination::Script: return "script";
     case Destination::Style: return "CSS stylesheet";
+    case Destination::Image: return "image";
+    case Destination::Font: return "font";
     default: return "fetch";
     }
 }
@@ -367,6 +369,36 @@ std::string resource_kind(Destination destination) {
     throw CorsError(message + "from origin '" + origin + "' has been blocked by CORS policy: " + reason);
 }
 
+// Fetch's scheme fetch for blob: (4.3): GET only, the blob's bytes with
+// their length and type. tinybrowser sends no Range, so there's no
+// partial reply.
+Response blob_scheme_fetch(const Request& request, const Url& url, const BlobStore& blobs) {
+    if (request.method != "GET") throw NetworkError("a blob: URL can only be fetched with GET");
+    auto blob = blobs.resolve_url(url, request.mode == Mode::Navigate ? std::nullopt : request.origin);
+    if (!blob) throw NetworkError("no blob at " + url.serialise());
+    Response response;
+    response.status = 200;
+    response.reason = "OK";
+    response.headers = {{"Content-Length", std::to_string(blob->bytes->size())}, {"Content-Type", blob->type}};
+    response.body = *blob->bytes;
+    return response;
+}
+
+// The body with each blob's bytes in its place.
+Body resolve_blobs(const Body& body, const BlobStore& blobs) {
+    Body out;
+    for (const BodyElement& e : body) {
+        if (auto* b = std::get_if<BodyBlob>(&e)) {
+            auto blob = blobs.blob(b->uuid);
+            if (!blob) throw NetworkError("the request's body names a blob that's gone");
+            out.push_back(BodyBytes{*blob->bytes});
+        } else {
+            out.push_back(e);
+        }
+    }
+    return out;
+}
+
 bool is_redirect(int status) {
     return status == 301 || status == 302 || status == 303 || status == 307 || status == 308;
 }
@@ -375,7 +407,8 @@ bool is_redirect(int status) {
 
 // ---- Main fetch (Fetch 4.1), with HTTP fetch and HTTP-redirect fetch ----
 
-Response fetch(Request request) {
+Response fetch(Request request, const BlobStore& blobs) {
+    if (request.body) request.body = resolve_blobs(*request.body, blobs);
     enum class Tainting { Basic, Cors, Opaque } tainting = Tainting::Basic;
     std::vector<Url> urls{request.url};
     // Fetch's redirect-taint: once a redirect has left the request's
@@ -424,7 +457,9 @@ Response fetch(Request request) {
             (tainting == Tainting::Cors || (request.method != "GET" && request.method != "HEAD")))
             hop.headers.push_back({"Origin", origin});
         if (!get(hop.headers, "Accept")) hop.headers.push_back({"Accept", default_accept(request.destination)});
-        Response response = http_network_fetch(hop);
+        // Local schemes are handled here (Fetch's scheme fetch); the rest
+        // go to the network.
+        Response response = current.scheme == "blob" ? blob_scheme_fetch(hop, current, blobs) : http_network_fetch(hop);
 
         if (tainting == Tainting::Cors)
             if (auto failure = cors_check(request, origin, response)) {

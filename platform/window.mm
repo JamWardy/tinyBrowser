@@ -10,7 +10,7 @@
 
 namespace {
 
-platform::Page* g_page = nullptr;
+platform::WindowClient* g_client = nullptr;
 NSWindow* g_window = nil;
 std::string g_title = "tinybrowser";
 NSTextField* g_url_field = nil;
@@ -56,22 +56,22 @@ static UrlBox* g_url_box = nil;
 // Every change to the scroll position goes through here, so the page
 // hears of each.
 - (void)setScroll:(double)y {
-    double most = std::max(0.0, g_page->height() - self.bounds.size.height);
+    double most = std::max(0.0, g_client->height() - self.bounds.size.height);
     y = std::clamp(y, 0.0, most);
     if (y != scroll_) {
         scroll_ = y;
-        g_page->scrolled(y);
+        g_client->scrolled(y);
     }
     [self setNeedsDisplay:YES];
 }
 
 - (void)pageChanged {
-    g_page->layout(self.bounds.size.width, self.bounds.size.height);
+    g_client->layout(self.bounds.size.width, self.bounds.size.height);
     [self setScroll:0];
 }
 
 - (void)pageUpdated {
-    g_page->layout(self.bounds.size.width, self.bounds.size.height);
+    g_client->layout(self.bounds.size.width, self.bounds.size.height);
     [self setScroll:scroll_];
 }
 
@@ -91,7 +91,7 @@ static UrlBox* g_url_box = nil;
 
 - (void)setFrameSize:(NSSize)size {
     [super setFrameSize:size];
-    g_page->layout(size.width, size.height);
+    g_client->layout(size.width, size.height);
     [self setScroll:scroll_];
 }
 
@@ -101,7 +101,7 @@ static UrlBox* g_url_box = nil;
     CGContextFillRect(context, NSRectToCGRect(dirty));
     CGContextTranslateCTM(context, 0, -scroll_);
     double top = scroll_ + dirty.origin.y;
-    platform::draw(context, g_page->display_list(), top, top + dirty.size.height);
+    platform::draw(context, g_client->display_list(), top, top + dirty.size.height);
 }
 
 - (void)scrollWheel:(NSEvent*)event {
@@ -109,7 +109,7 @@ static UrlBox* g_url_box = nil;
     // A mouse wheel gives lines, a trackpad points.
     if (!event.hasPreciseScrollingDeltas) dy *= 16;
     NSPoint point = [self convertPoint:event.locationInWindow fromView:nil];
-    g_page->wheel(point.x, point.y + scroll_, dy, [self, dy] { [self setScroll:scroll_ - dy]; });
+    g_client->wheel(point.x, point.y + scroll_, dy, [self, dy] { [self setScroll:scroll_ - dy]; });
 }
 
 - (NSPoint)pagePoint:(NSEvent*)event {
@@ -119,28 +119,28 @@ static UrlBox* g_url_box = nil;
 
 - (void)mouseDown:(NSEvent*)event {
     NSPoint p = [self pagePoint:event];
-    g_page->mouse_down(p.x, p.y, static_cast<int>(event.clickCount),
+    g_client->mouse_down(p.x, p.y, static_cast<int>(event.clickCount),
                        (event.modifierFlags & NSEventModifierFlagShift) != 0);
 }
 
 - (void)mouseDragged:(NSEvent*)event {
     NSPoint p = [self pagePoint:event];
-    g_page->mouse_dragged(p.x, p.y);
+    g_client->mouse_dragged(p.x, p.y);
 }
 
 - (void)mouseUp:(NSEvent*)event {
     NSPoint p = [self pagePoint:event];
-    g_page->mouse_up(p.x, p.y);
+    g_client->mouse_up(p.x, p.y);
 }
 
 - (void)mouseMoved:(NSEvent*)event {
     NSPoint p = [self pagePoint:event];
-    g_page->mouse_moved(p.x, p.y);
+    g_client->mouse_moved(p.x, p.y);
 }
 
 // A key as KeyboardEvent describes it: its key value and its code.
-- (platform::Page::Key)keyFor:(NSEvent*)event {
-    platform::Page::Key k{};
+- (platform::WindowClient::Key)keyFor:(NSEvent*)event {
+    platform::WindowClient::Key k{};
     NSEventModifierFlags m = event.modifierFlags;
     k.shift = m & NSEventModifierFlagShift;
     k.control = m & NSEventModifierFlagControl;
@@ -175,44 +175,44 @@ static UrlBox* g_url_box = nil;
 }
 
 - (void)keyDown:(NSEvent*)event {
-    g_page->key_event(true, [self keyFor:event], [self, event] { [self interpretKeyEvents:@[ event ]]; });
+    g_client->key_event(true, [self keyFor:event], [self, event] { [self interpretKeyEvents:@[ event ]]; });
 }
 
 - (void)keyUp:(NSEvent*)event {
-    g_page->key_event(false, [self keyFor:event], nullptr);
+    g_client->key_event(false, [self keyFor:event], nullptr);
 }
 
 - (void)goBack:(id)sender {
-    g_page->back();
+    g_client->back();
 }
 
 - (void)reload:(id)sender {
-    g_page->reload();
+    g_client->reload();
 }
 
 // The Edit menu's commands, sent to the view as first responder.
 - (void)cut:(id)sender {
-    g_page->command("cut:");
+    g_client->command("cut:");
 }
 - (void)copy:(id)sender {
-    g_page->command("copy:");
+    g_client->command("copy:");
 }
 - (void)paste:(id)sender {
-    g_page->command("paste:");
+    g_client->command("paste:");
 }
 - (void)selectAll:(id)sender {
-    g_page->command("selectAll:");
+    g_client->command("selectAll:");
 }
 
 // ---- NSTextInputClient ----
 
 - (void)insertText:(id)string replacementRange:(NSRange)range {
     NSString* text = [string isKindOfClass:[NSAttributedString class]] ? [string string] : string;
-    g_page->insert_text(from_ns(text));
+    g_client->insert_text(from_ns(text));
 }
 
 - (void)doCommandBySelector:(SEL)selector {
-    g_page->command(NSStringFromSelector(selector).UTF8String);
+    g_client->command(NSStringFromSelector(selector).UTF8String);
 }
 
 - (void)setMarkedText:(id)string selectedRange:(NSRange)selected replacementRange:(NSRange)range {
@@ -274,7 +274,7 @@ static UrlBox* g_url_box = nil;
 
 - (BOOL)control:(NSControl*)control textView:(NSTextView*)view doCommandBySelector:(SEL)command {
     if (command == @selector(insertNewline:)) {
-        if (!g_page->open_typed(g_url_field.stringValue.UTF8String)) {
+        if (!g_client->open_typed(g_url_field.stringValue.UTF8String)) {
             g_url_field.textColor = NSColor.systemRedColor;
             return YES;
         }
@@ -302,8 +302,8 @@ static UrlBox* g_url_box = nil;
 
 namespace platform {
 
-void run(Page& page) {
-    g_page = &page;
+void run(WindowClient& page) {
+    g_client = &page;
     @autoreleasepool {
         NSApplication* app = [NSApplication sharedApplication];
         [app setActivationPolicy:NSApplicationActivationPolicyRegular];

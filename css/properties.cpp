@@ -277,6 +277,36 @@ std::optional<Specified> colour(Cursor& c) {
     return ColorValue{*rgba};
 }
 
+// aspect-ratio's value: nullopt if it doesn't parse, else the computed
+// value, a degenerate ratio (0, or infinite) being auto.
+std::optional<AspectRatio> parse_aspect_ratio(const V& values) {
+    Cursor c(values);
+    bool is_auto = false;
+    std::optional<double> ratio;
+    while (!c.at_end()) {
+        const ComponentValue* v = c.peek();
+        if (!is_auto && v->is(T::Ident) && lowered(v->token()->value) == U"auto") {
+            c.next();
+            is_auto = true;
+            continue;
+        }
+        if (ratio) return std::nullopt;
+        auto w = number(c);
+        if (!w) return std::nullopt;
+        double h = 1;
+        if (const ComponentValue* slash = c.peek(); slash && slash->token() && slash->token()->is_delim('/')) {
+            c.next();
+            auto n = number(c);
+            if (!n) return std::nullopt;
+            h = *n;
+        }
+        ratio = *w / h;
+    }
+    if (!is_auto && !ratio) return std::nullopt;
+    if (!ratio || *ratio == 0 || !std::isfinite(*ratio)) return AspectRatio{};
+    return AspectRatio{PreferredRatio{*ratio, is_auto}};
+}
+
 // ---- The property table ------------------------------------------------
 
 using Parse = std::function<std::optional<Specified>(Cursor&)>;
@@ -556,6 +586,26 @@ std::vector<Property> build_table() {
                      s.box_sizing = keyword_of(v) == U"border-box" ? BoxSizing::BorderBox : BoxSizing::ContentBox;
                  },
                  [](ComputedStyle& s, const ComputedStyle& p) { s.box_sizing = p.box_sizing; }});
+
+    // auto || <ratio>, where a ratio is a number, or two with a slash.
+    t.push_back({U"aspect-ratio", false, U"auto",
+                 [](Cursor& c) -> std::optional<Specified> {
+                     V values = c.rest();
+                     if (!parse_aspect_ratio(values)) return std::nullopt;
+                     return Raw{values};
+                 },
+                 [](const Specified& v, ComputedStyle& s, const ComputeContext&) {
+                     s.aspect_ratio = *parse_aspect_ratio(std::get<Raw>(v).values);
+                 },
+                 [](ComputedStyle& s, const ComputedStyle& p) { s.aspect_ratio = p.aspect_ratio; }});
+    t.push_back({U"object-fit", false, U"fill", keywords({U"fill", U"contain", U"cover", U"none", U"scale-down"}),
+                 [](const Specified& v, ComputedStyle& s, const ComputeContext&) {
+                     auto k = keyword_of(v);
+                     s.object_fit = k == U"contain" ? ObjectFit::Contain : k == U"cover" ? ObjectFit::Cover
+                                  : k == U"none" ? ObjectFit::None : k == U"scale-down" ? ObjectFit::ScaleDown
+                                                                                         : ObjectFit::Fill;
+                 },
+                 [](ComputedStyle& s, const ComputedStyle& p) { s.object_fit = p.object_fit; }});
 
     t.push_back({U"font-family", true, U"serif",
                  [](Cursor& c) -> std::optional<Specified> {

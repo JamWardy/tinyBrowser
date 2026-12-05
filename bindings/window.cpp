@@ -5,7 +5,7 @@
 #include <cmath>
 #include <random>
 
-#include "bindings/page.h"
+#include "bindings/script_host.h"
 #include "build/bindings/impl.h"
 #include "forms/submit.h"
 #include "net/fetch.h"
@@ -14,12 +14,12 @@ namespace bindings {
 
 namespace {
 
-Page& page() { return *current_page(); }
+ScriptHost& script_host() { return *current_script_host(); }
 
 std::u16string u16(const std::string& s) { return js::to_u16(s); }
 
 std::optional<net::Url> resolve(const std::u16string& url) {
-    return net::parse_url(to_dom(url), &page().document->url());
+    return net::parse_url(to_dom(url), &script_host().document->url());
 }
 
 net::Url resolve_or_throw(const std::u16string& url, const char* where) {
@@ -56,24 +56,24 @@ std::optional<net::Url> with_part(const net::Url& u, const std::string& part, co
 }
 
 void navigate_to(const net::Url& url, bool replace) {
-    const net::Url& current = page().document->url();
+    const net::Url& current = script_host().document->url();
     // Only the fragment changes: no new document (HTML 7.4.2.3.3).
     if (url.fragment && current.serialise(true) == url.serialise(true)) {
         std::u16string old_url = u16(current.serialise());
-        page().document->set_url(url);
-        page().state = js::Value::null();
-        page().hooks.add_history_entry(url, replace);
+        script_host().document->set_url(url);
+        script_host().state = js::Value::null();
+        script_host().hooks.add_history_entry(url, replace);
         Event* e = make_event(&kInfo_HashChangeEvent, u"hashchange", false, false);
         e->old_url = old_url;
         e->new_url = u16(url.serialise());
         e->trusted = true;
-        dispatch(*e, page().window);
+        dispatch(*e, script_host().window);
         return;
     }
     net::Request request;
     request.url = url;
     request.origin = net::serialise_origin(current);
-    page().hooks.navigate(request, replace);
+    script_host().hooks.navigate(request, replace);
 }
 
 // Forgiving-base64 (Infra 4.6).
@@ -176,41 +176,41 @@ std::vector<std::pair<std::u16string, std::u16string>> urlencoded_parse(const st
 
 Window* Window_get_window(Window& self) { return &self; }
 Window* Window_get_self(Window& self) { return &self; }
-dom::Document* Window_get_document(Window& self) { return self.page->document; }
+dom::Document* Window_get_document(Window& self) { return self.script_host->document; }
 std::u16string Window_get_name(Window& self) { return self.name; }
 void Window_set_name(Window& self, std::u16string value) { self.name = value; }
-Location* Window_get_location(Window& self) { return &self.page->location; }
-History* Window_get_history(Window& self) { return &self.page->history; }
-Navigator* Window_get_navigator(Window& self) { return &self.page->navigator; }
+Location* Window_get_location(Window& self) { return &self.script_host->location; }
+History* Window_get_history(Window& self) { return &self.script_host->history; }
+Navigator* Window_get_navigator(Window& self) { return &self.script_host->navigator; }
 Window* Window_get_top(Window& self) { return &self; }
 Window* Window_get_parent(Window& self) { return &self; }
-Crypto* Window_get_crypto(Window& self) { return &self.page->crypto; }
+Crypto* Window_get_crypto(Window& self) { return &self.script_host->crypto; }
 
 // The localStorage and sessionStorage getters (Web Storage 12.2.2 and
 // 12.2.3): no storage for an opaque origin.
 Storage* Window_get_localStorage(Window& self) {
-    Storage& s = self.page->local_storage;
+    Storage& s = self.script_host->local_storage;
     if (!s.area) {
-        std::string origin = net::serialise_origin(self.page->document->url());
+        std::string origin = net::serialise_origin(self.script_host->document->url());
         if (origin == "null")
             throw_dom_exception(u"SecurityError", u"Failed to read the 'localStorage' property from 'Window': Access is denied for this document.");
-        s.area = &self.page->hooks.storage_area(true, origin);
+        s.area = &self.script_host->hooks.storage_area(true, origin);
         s.local = true;
         s.origin = origin;
-        s.page = self.page;
+        s.script_host = self.script_host;
     }
     return &s;
 }
 Storage* Window_get_sessionStorage(Window& self) {
-    Storage& s = self.page->session_storage;
+    Storage& s = self.script_host->session_storage;
     if (!s.area) {
-        std::string origin = net::serialise_origin(self.page->document->url());
+        std::string origin = net::serialise_origin(self.script_host->document->url());
         if (origin == "null")
             throw_dom_exception(u"SecurityError", u"Failed to read the 'sessionStorage' property from 'Window': Access is denied for this document.");
-        s.area = &self.page->hooks.storage_area(false, origin);
+        s.area = &self.script_host->hooks.storage_area(false, origin);
         s.local = false;
         s.origin = origin;
-        s.page = self.page;
+        s.script_host = self.script_host;
     }
     return &s;
 }
@@ -224,55 +224,55 @@ void Storage_setItem(Storage& self, std::u16string key, std::u16string value) {
     if (self.area->get(key) == value) return;
     if (!self.area->set(key, value))
         throw_dom_exception(u"QuotaExceededError", u"Failed to execute 'setItem' on 'Storage': Setting the value of '" + key + u"' exceeded the quota.");
-    self.page->hooks.storage_put(self.local, self.origin, key, value);
+    self.script_host->hooks.storage_put(self.local, self.origin, key, value);
 }
 void Storage_removeItem(Storage& self, std::u16string key) {
     if (!self.area->get(key)) return;
     self.area->remove(key);
-    self.page->hooks.storage_delete(self.local, self.origin, key);
+    self.script_host->hooks.storage_delete(self.local, self.origin, key);
 }
 void Storage_clear(Storage& self) {
     if (!self.area->size()) return;
     self.area->clear();
-    self.page->hooks.storage_clear(self.local, self.origin);
+    self.script_host->hooks.storage_clear(self.local, self.origin);
 }
 std::vector<std::u16string> Storage_supported_names(Storage& self) { return self.area->keys(); }
 void Storage_named_set(Storage& self, const std::u16string& name, std::u16string value) { Storage_setItem(self, name, value); }
 void Storage_named_delete(Storage& self, const std::u16string& name) { Storage_removeItem(self, name); }
-double Window_get_innerWidth(Window& self) { return self.page->hooks.viewport_width(); }
-double Window_get_innerHeight(Window& self) { return self.page->hooks.viewport_height(); }
+double Window_get_innerWidth(Window& self) { return self.script_host->hooks.viewport_width(); }
+double Window_get_innerHeight(Window& self) { return self.script_host->hooks.viewport_height(); }
 double Window_get_scrollX(Window&) { return 0; }
-double Window_get_scrollY(Window& self) { return self.page->hooks.scroll_y(); }
+double Window_get_scrollY(Window& self) { return self.script_host->hooks.scroll_y(); }
 double Window_get_pageXOffset(Window&) { return 0; }
-double Window_get_pageYOffset(Window& self) { return self.page->hooks.scroll_y(); }
+double Window_get_pageYOffset(Window& self) { return self.script_host->hooks.scroll_y(); }
 double Window_get_devicePixelRatio(Window&) { return 1; }
-void Window_alert(Window& self, std::u16string message) { self.page->hooks.alert(message); }
-bool Window_confirm(Window& self, std::u16string message) { return self.page->hooks.confirm(message); }
+void Window_alert(Window& self, std::u16string message) { self.script_host->hooks.alert(message); }
+bool Window_confirm(Window& self, std::u16string message) { return self.script_host->hooks.confirm(message); }
 void Window_scrollTo(Window& self, js::Value x, js::Value y) {
     if (x.is_object()) {
         js::Value top = x.as_object()->get(u"top");
-        if (!top.is_undefined()) self.page->hooks.scroll_to(js::to_number(top));
+        if (!top.is_undefined()) self.script_host->hooks.scroll_to(js::to_number(top));
         return;
     }
-    if (!y.is_undefined()) self.page->hooks.scroll_to(js::to_number(y));
+    if (!y.is_undefined()) self.script_host->hooks.scroll_to(js::to_number(y));
 }
 void Window_focus(Window&) {}
 int32_t Window_setTimeout(Window& self, js::Value handler, int32_t timeout, std::vector<js::Value> args) {
-    return self.page->set_timer(handler, timeout, std::move(args), false);
+    return self.script_host->set_timer(handler, timeout, std::move(args), false);
 }
-void Window_clearTimeout(Window& self, int32_t id) { self.page->clear_timer(id); }
+void Window_clearTimeout(Window& self, int32_t id) { self.script_host->clear_timer(id); }
 int32_t Window_setInterval(Window& self, js::Value handler, int32_t timeout, std::vector<js::Value> args) {
-    return self.page->set_timer(handler, timeout, std::move(args), true);
+    return self.script_host->set_timer(handler, timeout, std::move(args), true);
 }
-void Window_clearInterval(Window& self, int32_t id) { self.page->clear_timer(id); }
-void Window_queueMicrotask(Window& self, js::Value callback) { self.page->enqueue_job(callback); }
+void Window_clearInterval(Window& self, int32_t id) { self.script_host->clear_timer(id); }
+void Window_queueMicrotask(Window& self, js::Value callback) { self.script_host->enqueue_job(callback); }
 int32_t Window_requestAnimationFrame(Window& self, js::Value callback) {
     if (!js::is_callable(callback)) js::throw_type_error("Failed to execute 'requestAnimationFrame' on 'Window': The callback provided as parameter 1 is not a function.");
     static auto start = std::chrono::steady_clock::now();
     double now = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
-    return self.page->set_timer(callback, 16, {js::Value(now + 16)}, false);
+    return self.script_host->set_timer(callback, 16, {js::Value(now + 16)}, false);
 }
-void Window_cancelAnimationFrame(Window& self, int32_t id) { self.page->clear_timer(id); }
+void Window_cancelAnimationFrame(Window& self, int32_t id) { self.script_host->clear_timer(id); }
 std::u16string Window_btoa(Window&, std::u16string data) {
     static const char table[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     std::string bytes;
@@ -319,7 +319,7 @@ js::Value Window_fetch(Window& self, js::Value input, const dict::RequestInit& i
             fail("Request cannot be constructed from a URL that includes credentials: " + js::to_utf8(url_text));
         net::Request request;
         request.url = *url;
-        request.origin = net::serialise_origin(self.page->document->url());
+        request.origin = net::serialise_origin(self.script_host->document->url());
         request.destination = net::Destination::Fetch;
         request.unsafe_request = true;
         request.mode = net::Mode::Cors;
@@ -376,12 +376,17 @@ js::Value Window_fetch(Window& self, js::Value input, const dict::RequestInit& i
         }
         if (!init.body.is_nullish()) {
             if (request.method == "GET" || request.method == "HEAD") fail("Request with GET/HEAD method cannot have body.");
+            // Fetch's "extract a body": a blob gives its type, if it has
+            // one.
             std::u16string type;
-            if (auto* params = dynamic_cast<URLSearchParams*>(unwrap(init.body, &kInfo_URLSearchParams))) {
-                request.body = js::to_utf8(params->serialise());
+            if (auto* blob = dynamic_cast<Blob*>(unwrap(init.body, &kInfo_Blob))) {
+                request.body = net::Body{net::BodyBlob{blob->uuid}};
+                type = blob->type;
+            } else if (auto* params = dynamic_cast<URLSearchParams*>(unwrap(init.body, &kInfo_URLSearchParams))) {
+                request.body = net::Body{net::BodyBytes{js::to_utf8(params->serialise())}};
                 type = u"application/x-www-form-urlencoded;charset=UTF-8";
             } else {
-                request.body = js::to_utf8(js::to_u16string(init.body));
+                request.body = net::Body{net::BodyBytes{js::to_utf8(js::to_u16string(init.body))}};
                 type = u"text/plain;charset=UTF-8";
             }
             bool has_type = false;
@@ -389,7 +394,7 @@ js::Value Window_fetch(Window& self, js::Value input, const dict::RequestInit& i
             if (!has_type) headers.append(u"Content-Type", type);
         }
         for (auto& [k, v] : headers.list) request.headers.push_back({js::to_utf8(k), js::to_utf8(v)});
-        Page* p = self.page;
+        ScriptHost* p = self.script_host;
         // The capability's functions stay alive in the task's values.
         auto keep = js::make_array(js::ValueList{cap.resolve, cap.reject});
         auto holder = std::make_shared<js::Value>(js::Value(keep));
@@ -418,31 +423,31 @@ js::Value Window_fetch(Window& self, js::Value input, const dict::RequestInit& i
 
 // ---- Location ----
 
-std::u16string Location_get_href(Location& self) { return u16(self.page->document->url().serialise()); }
+std::u16string Location_get_href(Location& self) { return u16(self.script_host->document->url().serialise()); }
 void Location_set_href(Location&, std::u16string value) { navigate_to(resolve_or_throw(value, "set href"), false); }
-std::u16string Location_get_origin(Location& self) { return u16(net::serialise_origin(self.page->document->url())); }
-std::u16string Location_get_protocol(Location& self) { return u16(self.page->document->url().scheme + ":"); }
-std::u16string Location_get_host(Location& self) { return host_of(self.page->document->url()); }
+std::u16string Location_get_origin(Location& self) { return u16(net::serialise_origin(self.script_host->document->url())); }
+std::u16string Location_get_protocol(Location& self) { return u16(self.script_host->document->url().scheme + ":"); }
+std::u16string Location_get_host(Location& self) { return host_of(self.script_host->document->url()); }
 std::u16string Location_get_hostname(Location& self) {
-    const net::Url& u = self.page->document->url();
+    const net::Url& u = self.script_host->document->url();
     return u.host ? u16(net::serialise_host(*u.host)) : u"";
 }
 std::u16string Location_get_port(Location& self) {
-    const net::Url& u = self.page->document->url();
+    const net::Url& u = self.script_host->document->url();
     return u.port ? u16(std::to_string(*u.port)) : u"";
 }
-std::u16string Location_get_pathname(Location& self) { return u16(self.page->document->url().serialise_path()); }
+std::u16string Location_get_pathname(Location& self) { return u16(self.script_host->document->url().serialise_path()); }
 std::u16string Location_get_search(Location& self) {
-    const net::Url& u = self.page->document->url();
+    const net::Url& u = self.script_host->document->url();
     return u.query && !u.query->empty() ? u16("?" + *u.query) : u"";
 }
 std::u16string Location_get_hash(Location& self) {
-    const net::Url& u = self.page->document->url();
+    const net::Url& u = self.script_host->document->url();
     return u.fragment && !u.fragment->empty() ? u16("#" + *u.fragment) : u"";
 }
 namespace {
 void set_part(Location& self, const char* part, const std::u16string& value) {
-    auto url = with_part(self.page->document->url(), part, value);
+    auto url = with_part(self.script_host->document->url(), part, value);
     if (!url) throw_dom_exception(u"SyntaxError", u"Invalid URL");
     navigate_to(*url, false);
 }
@@ -458,30 +463,30 @@ void Location_assign(Location&, std::u16string url) { navigate_to(resolve_or_thr
 void Location_replace(Location&, std::u16string url) { navigate_to(resolve_or_throw(url, "replace"), true); }
 void Location_reload(Location& self) {
     net::Request request;
-    request.url = self.page->document->url();
+    request.url = self.script_host->document->url();
     request.origin = net::serialise_origin(request.url);
-    self.page->hooks.navigate(request, true);
+    self.script_host->hooks.navigate(request, true);
 }
 
 // ---- History ----
 
-uint32_t History_get_length(History& self) { return static_cast<uint32_t>(self.page->hooks.history_length()); }
+uint32_t History_get_length(History& self) { return static_cast<uint32_t>(self.script_host->hooks.history_length()); }
 std::u16string History_get_scrollRestoration(History&) { return u"auto"; }
 void History_set_scrollRestoration(History&, std::u16string) {}
-js::Value History_get_state(History& self) { return self.page->state; }
+js::Value History_get_state(History& self) { return self.script_host->state; }
 void History_go(History& self, int32_t delta) {
-    if (delta == 0) Location_reload(self.page->location);
-    else self.page->hooks.history_go(delta);
+    if (delta == 0) Location_reload(self.script_host->location);
+    else self.script_host->hooks.history_go(delta);
 }
-void History_back(History& self) { self.page->hooks.history_go(-1); }
-void History_forward(History& self) { self.page->hooks.history_go(1); }
+void History_back(History& self) { self.script_host->hooks.history_go(-1); }
+void History_forward(History& self) { self.script_host->hooks.history_go(1); }
 namespace {
 // pushState and replaceState (HTML 7.4.4): a new URL, which must be the
 // same origin's, without loading.
 void change_state(History& self, js::Value data, const std::optional<std::u16string>& url, bool replace, const char* method) {
     std::map<js::Object*, js::Object*> seen;
     js::Value state = structured_clone(data, seen);
-    net::Url new_url = self.page->document->url();
+    net::Url new_url = self.script_host->document->url();
     if (url) {
         auto parsed = resolve(*url);
         if (!parsed) throw_dom_exception(u"SecurityError", u16(std::string("Failed to execute '") + method + "' on 'History': A history state object with URL '") + *url + u"' cannot be created.");
@@ -489,9 +494,9 @@ void change_state(History& self, js::Value data, const std::optional<std::u16str
             throw_dom_exception(u"SecurityError", u16(std::string("Failed to execute '") + method + "' on 'History': A history state object with URL '") + *url + u"' cannot be created in a document with origin '" + u16(net::serialise_origin(new_url)) + u"'.");
         new_url = *parsed;
     }
-    self.page->state = state;
-    self.page->document->set_url(new_url);
-    self.page->hooks.add_history_entry(new_url, replace);
+    self.script_host->state = state;
+    self.script_host->document->set_url(new_url);
+    self.script_host->hooks.add_history_entry(new_url, replace);
 }
 }  // namespace
 void History_pushState(History& self, js::Value data, std::u16string, std::optional<std::u16string> url) { change_state(self, data, url, false, "pushState"); }
@@ -506,33 +511,19 @@ bool Navigator_get_onLine(Navigator&) { return true; }
 bool Navigator_get_cookieEnabled(Navigator&) { return false; }
 std::u16string Navigator_get_platform(Navigator&) { return u"MacIntel"; }
 
-std::u16string Crypto_randomUUID(Crypto&) {
-    static std::random_device device;
-    uint8_t b[16];
-    for (auto& x : b) x = static_cast<uint8_t>(device());
-    b[6] = (b[6] & 0x0F) | 0x40;  // version 4
-    b[8] = (b[8] & 0x3F) | 0x80;  // the variant
-    static const char hex[] = "0123456789abcdef";
-    std::u16string out;
-    for (int i = 0; i < 16; i++) {
-        if (i == 4 || i == 6 || i == 8 || i == 10) out += u'-';
-        out += hex[b[i] >> 4];
-        out += hex[b[i] & 15];
-    }
-    return out;
-}
+std::u16string Crypto_randomUUID(Crypto&) { return js::to_u16(random_uuid()); }
 
-void console_log(std::vector<js::Value> a) { page().console_print("log", a); }
-void console_info(std::vector<js::Value> a) { page().console_print("info", a); }
-void console_warn(std::vector<js::Value> a) { page().console_print("warn", a); }
-void console_error(std::vector<js::Value> a) { page().console_print("error", a); }
-void console_debug(std::vector<js::Value> a) { page().console_print("debug", a); }
-void console_trace(std::vector<js::Value> a) { page().console_print("log", a); }
-void console_dir(js::Value a) { page().console_print("log", {a}); }
+void console_log(std::vector<js::Value> a) { script_host().console_print("log", a); }
+void console_info(std::vector<js::Value> a) { script_host().console_print("info", a); }
+void console_warn(std::vector<js::Value> a) { script_host().console_print("warn", a); }
+void console_error(std::vector<js::Value> a) { script_host().console_print("error", a); }
+void console_debug(std::vector<js::Value> a) { script_host().console_print("debug", a); }
+void console_trace(std::vector<js::Value> a) { script_host().console_print("log", a); }
+void console_dir(js::Value a) { script_host().console_print("log", {a}); }
 void console_assert(bool condition, std::vector<js::Value> a) {
     if (condition) return;
     a.insert(a.begin(), js::Value(js::make_string("Assertion failed:")));
-    page().console_print("error", a);
+    script_host().console_print("error", a);
 }
 
 // ---- Headers and Response ----

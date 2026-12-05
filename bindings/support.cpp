@@ -5,6 +5,7 @@
 #include "bindings/objects.h"
 #include "build/bindings/impl.h"
 #include "js/lexer.h"
+#include "util/utf8.h"
 
 namespace bindings {
 
@@ -205,6 +206,12 @@ void Wrapper::finalise() {
 }
 
 // ---- Conversions ----
+
+std::u16string utf8_decode(std::string_view bytes) {
+    if (bytes.starts_with("\xEF\xBB\xBF")) bytes.remove_prefix(3);
+    return from_dom(util::utf8_decode(bytes));
+}
+
 
 std::u16string to_idl_string(js::Value v) { return js::to_u16string(v); }
 

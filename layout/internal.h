@@ -76,6 +76,11 @@ inline bool is_atomic_inline(const BlockBox& box) {
     return d == css::Display::InlineBlock || d == css::Display::InlineFlex || d == css::Display::InlineGrid;
 }
 
+// Replaced elements (replaced.cpp): an img showing its image.
+bool is_replaced(const BlockBox& box);
+BlockResult layout_replaced(BlockBox& box, double cb_width, std::optional<double> cb_height, const SizeOverride* size);
+Intrinsic replaced_intrinsic_widths(const BlockBox& box, bool use_width);
+
 // Flex layout (flex.cpp): places the container's items relative to its
 // border box, and gives its content height.
 double layout_flex(BlockBox& container, double content_width, std::optional<double> content_height);

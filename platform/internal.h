@@ -11,6 +11,8 @@
 namespace platform {
 
 CTFontRef font_ref(paint::FontId font);
+// The browser's copy of an image, or null.
+CGImageRef image_ref(paint::ImageId image);
 // A line of text in a font, in this colour, or the context's if null.
 // The caller releases it.
 CTLineRef make_line(std::u32string_view text, paint::FontId font, CGColorRef colour);

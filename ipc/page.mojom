@@ -5,21 +5,29 @@
 
 enum Mode [Cpp=net::Mode] { Navigate, SameOrigin, NoCors, Cors };
 enum Credentials [Cpp=net::Credentials] { Omit, SameOrigin, Include };
-enum Destination [Cpp=net::Destination] { Document, Style, Script, Fetch };
+enum Destination [Cpp=net::Destination] { Document, Style, Script, Fetch, Image };
 enum ResponseType [Cpp=net::ResponseType] { Basic, Cors, Opaque };
 enum BorderStyle [Cpp=css::BorderStyle] { None, Hidden, Solid, Dashed, Dotted, Double, Groove, Ridge, Inset, Outset };
-enum ControlKind [Cpp=paint::DrawControl::Kind] { Checkbox, Radio, SelectArrow };
+enum ControlKind [Cpp=paint::DrawControl::Kind] { Checkbox, Radio, SelectArrow, BrokenImage };
 
 struct Header [Cpp=net::Header] {
     string name;
     string value;
 };
 
+struct BodyBytes [Cpp=net::BodyBytes] {
+    string data;
+};
+struct BodyBlob [Cpp=net::BodyBlob] {
+    string uuid;
+};
+variant BodyElement [Cpp=net::BodyElement] { BodyBytes, BodyBlob };
+
 struct Request [Cpp=net::Request] {
     string method;
     Url url;
     array<Header> headers;
-    string? body;
+    array<BodyElement>? body;
     string? origin;
     Destination destination;
     Mode mode;
@@ -37,6 +45,26 @@ struct Response [Cpp=net::Response] {
     ResponseType type;
     array<string> exposed_headers;
 };
+
+// What a fetch came to: a response, or the error's message.
+struct NetworkError {
+    string message;
+};
+struct CorsError {
+    string message;
+};
+variant FetchResult { Response, NetworkError, CorsError };
+
+// What a blob is made of: bytes, or part of a blob the renderer holds.
+struct BlobBytes {
+    string data;
+};
+struct BlobRange {
+    string uuid;
+    uint64 offset;
+    uint64 length;
+};
+variant BlobItem { BlobBytes, BlobRange };
 
 // ---- The display list ----
 
@@ -84,6 +112,7 @@ struct EndOpacity [Cpp=paint::EndOpacity] {};
 
 struct BeginClip [Cpp=paint::BeginClip] {
     Rect rect;
+    double[4] radii;
 };
 
 struct EndClip [Cpp=paint::EndClip] {};
@@ -101,8 +130,22 @@ struct DrawFocusRing [Cpp=paint::DrawFocusRing] {
     double[4] radii;
 };
 
+struct DrawImage [Cpp=paint::DrawImage] {
+    Rect rect;
+    int32 image;
+};
+
 variant Command [Cpp=paint::Command] {
-    FillRect, DrawBorder, DrawText, BeginOpacity, EndOpacity, BeginClip, EndClip, DrawControl, DrawFocusRing
+    FillRect, DrawBorder, DrawText, BeginOpacity, EndOpacity, BeginClip, EndClip, DrawControl, DrawFocusRing, DrawImage
+};
+
+// A decoded image a renderer draws, for the browser to draw with: its
+// pixels, 8-bit RGBA with alpha premultiplied, row by row.
+struct Image {
+    int32 id;
+    int32 width;
+    int32 height;
+    string pixels;
 };
 
 struct FontFamily [Cpp=css::FontFamily] {
@@ -125,7 +168,7 @@ struct Font {
 
 // ---- Input ----
 
-struct Key [Cpp=platform::Page::Key] {
+struct Key [Cpp=platform::WindowClient::Key] {
     string16 key;
     string16 code;
     bool shift;
@@ -142,7 +185,7 @@ struct StorageItem {
 
 // Implemented in the renderer; the browser calls it.
 interface Renderer {
-    CommitNavigation(Url url, string content_type, string body);
+    CommitNavigation(Url url, string? content_type, string body);
     CommitFailedNavigation(Url url, string message);
     TraverseSameDocument(Url url, int32 state_id);
     Resize(double width, double height);
@@ -162,7 +205,8 @@ interface Renderer {
 
 // Implemented in the browser; a renderer calls it.
 interface RendererHost {
-    Frame(array<Command> list, array<Font> fonts, double height, bool new_document);
+    // A new document's frame frees the images the last one sent.
+    Frame(array<Command> list, array<Font> fonts, array<Image> images, double height, bool new_document);
     SetTitle(string title);
     ScrollTo(double y);
     ScrollIntoView(double top, double bottom);
@@ -173,8 +217,14 @@ interface RendererHost {
     HistoryGo(int32 delta);
     [Sync] HistoryLength() => (int32 length);
 
-    // A response, or an error's message, and whether CORS blocked it.
-    [Sync] Fetch(Request request) => (Response? response, string error, bool cors);
+    [Sync] Fetch(Request request) => (FetchResult result);
+
+    // Blobs, kept in the browser by their ids, which the renderer makes.
+    RegisterBlob(string uuid, string type, array<BlobItem> items);
+    ReleaseBlob(string uuid);
+    [Sync] ReadBlob(string uuid) => (string bytes);
+    RegisterBlobURL(Url url, string uuid);
+    RevokeBlobURL(Url url);
 
     // Titled by the browser with the page's origin, as Chrome's are.
     [Sync] RunModalAlertDialog(string message) => ();

@@ -267,8 +267,9 @@ Response send(const Request& request) {
                        "User-Agent: tinybrowser/0.1\r\n" +
                        "Connection: close\r\n";
     for (const Header& h : request.headers) head += h.name + ": " + h.value + "\r\n";
-    if (request.body) head += "Content-Length: " + std::to_string(request.body->size()) + "\r\n";
-    conn.send_all(head + "\r\n" + request.body.value_or(""));
+    std::string body = request.body ? body_bytes(*request.body) : "";
+    if (request.body) head += "Content-Length: " + std::to_string(body.size()) + "\r\n";
+    conn.send_all(head + "\r\n" + body);
 
     Response response;
     response.url = url;
@@ -291,7 +292,21 @@ std::optional<std::string> Response::header(std::string_view name) const {
     return std::nullopt;
 }
 
+std::string body_bytes(const Body& body) {
+    std::string out;
+    for (const BodyElement& e : body) out += std::get<BodyBytes>(e).data;
+    return out;
+}
+
 std::string serialise_origin(const Url& url) {
+    // A blob: URL's origin is the one in its path, if that's an HTTP(S)
+    // URL's (URL 4.7). tinybrowser's URLs don't carry their blob URL
+    // entry, so it's always found this way.
+    if (url.scheme == "blob") {
+        auto inner = parse_url(util::widen(url.serialise_path()));
+        if (!inner || (inner->scheme != "http" && inner->scheme != "https")) return "null";
+        return serialise_origin(*inner);
+    }
     // Only these schemes' URLs have tuple origins.
     if (!url.host || (url.scheme != "http" && url.scheme != "https" && url.scheme != "ws" && url.scheme != "wss" &&
                       url.scheme != "ftp"))

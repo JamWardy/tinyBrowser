@@ -278,21 +278,21 @@ Described in `DESIGN.md`'s [The URL box](DESIGN.md#the-url-box):
 
 - [x] Design it in `DESIGN.md`, after reading the File API, Fetch's
       body handling and the HTML spec's images
-- [ ] `Blob` and `File`: the constructors, `size`, `type`, `name`,
+- [x] `Blob` and `File`: the constructors, `size`, `type`, `name`,
       `lastModified`, `slice()` and `text()`; not the `ArrayBuffer`
       parts, as the engine has none
-- [ ] Blobs' bytes kept in the browser process, the renderer holding
+- [x] Blobs' bytes kept in the browser process, the renderer holding
       an id, as Chrome's blob registry does
-- [ ] `fetch()` with a `Blob` body, and `Response.blob()`
-- [ ] `URL.createObjectURL`, `URL.revokeObjectURL`, and the blob URL
+- [x] `fetch()` with a `Blob` body, and `Response.blob()`
+- [x] `URL.createObjectURL`, `URL.revokeObjectURL`, and the blob URL
       store in the browser process, `blob:` URLs served by its fetch
-- [ ] `<img>`: fetching, decoding with ImageIO in the renderer, layout
+- [x] `<img>`: fetching, decoding with ImageIO in the renderer, layout
       as a replaced element, and drawing, the decoded pixels sent to
       the browser once per image; an animated GIF's first frame
-- [ ] `loading="lazy"`: loading once layout puts the image near the
+- [x] `loading="lazy"`: loading once layout puts the image near the
       window
-- [ ] `aspect-ratio` and `object-fit`
-- [ ] Try it by hand: every shop page loading, thumbnails, the item
+- [x] `aspect-ratio` and `object-fit`
+- [x] Try it by hand: every shop page loading, thumbnails, the item
       page and photo previews
 
 ## Stage 13: incremental style and layout

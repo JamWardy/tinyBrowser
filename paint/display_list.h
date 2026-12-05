@@ -12,6 +12,7 @@ namespace paint {
 
 using Colour = css::Rgba;
 using FontId = int;
+using ImageId = int;
 
 struct Rect {
     double x, y, width, height;
@@ -50,15 +51,18 @@ struct BeginOpacity {
 };
 struct EndOpacity {};
 
-// What's drawn between these is clipped to the rectangle.
+// What's drawn between these is clipped to the rectangle, its corners
+// rounded by the radii.
 struct BeginClip {
     Rect rect;
+    Radii radii{};
 };
 struct EndClip {};
 
 // A control the platform draws, as Chrome's theme draws them.
 struct DrawControl {
-    enum class Kind { Checkbox, Radio, SelectArrow };
+    // BrokenImage is the icon an img that can't be shown has.
+    enum class Kind { Checkbox, Radio, SelectArrow, BrokenImage };
     Kind kind;
     Rect rect;
     bool checked;
@@ -73,8 +77,14 @@ struct DrawFocusRing {
     Radii radii{};
 };
 
+// A decoded image, scaled to fill the rectangle.
+struct DrawImage {
+    Rect rect;
+    ImageId image;
+};
+
 using Command = std::variant<FillRect, DrawBorder, DrawText, BeginOpacity, EndOpacity, BeginClip, EndClip, DrawControl,
-                             DrawFocusRing>;
+                             DrawFocusRing, DrawImage>;
 using DisplayList = std::vector<Command>;
 
 }  // namespace paint

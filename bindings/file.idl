@@ -1,0 +1,32 @@
+// The File API's Blob and File.
+
+enum EndingType { "transparent", "native" };
+
+dictionary BlobPropertyBag {
+  DOMString type = "";
+  EndingType endings = "transparent";
+};
+
+dictionary FilePropertyBag : BlobPropertyBag {
+  long long lastModified;
+};
+
+// BlobPart is (BufferSource or Blob or USVString); tinybrowser has no
+// BufferSource, so a part is a Blob or else a string, converted by hand.
+[Impl=bindings::Blob]
+interface Blob {
+  constructor(optional sequence<any> blobParts, optional BlobPropertyBag options = {});
+  readonly attribute unsigned long long size;
+  readonly attribute DOMString type;
+  // start and end are [Clamp] long long, clamped by hand.
+  Blob slice(optional any start, optional any end, optional DOMString contentType);
+  Promise<USVString> text();
+};
+
+[Impl=bindings::File]
+interface File : Blob {
+  constructor(sequence<any> fileBits, USVString fileName, optional FilePropertyBag options = {});
+  readonly attribute DOMString name;
+  readonly attribute long long lastModified;
+};
+

@@ -164,6 +164,40 @@ void set_stroke_ns(CGContextRef context, NSColor* colour) {
     CGContextSetRGBStrokeColor(context, rgb.redComponent, rgb.greenComponent, rgb.blueComponent, rgb.alphaComponent);
 }
 
+// The icon for an image that can't be shown: a picture with a torn
+// corner, in greys, drawn here rather than taken from Chrome's.
+void draw_broken_image(CGContextRef context, paint::Rect r) {
+    double s = std::min(r.width, r.height) / 16;
+    CGContextTranslateCTM(context, r.x, r.y);
+    CGContextScaleCTM(context, s, s);
+    CGContextSetRGBFillColor(context, 1, 1, 1, 1);
+    CGContextSetRGBStrokeColor(context, 0.55, 0.55, 0.55, 1);
+    CGContextSetLineWidth(context, 1);
+    // The frame, its top-right corner torn off.
+    CGContextMoveToPoint(context, 1.5, 1.5);
+    CGContextAddLineToPoint(context, 10.5, 1.5);
+    CGContextAddLineToPoint(context, 14.5, 5.5);
+    CGContextAddLineToPoint(context, 14.5, 14.5);
+    CGContextAddLineToPoint(context, 1.5, 14.5);
+    CGContextClosePath(context);
+    CGContextDrawPath(context, kCGPathFillStroke);
+    CGContextMoveToPoint(context, 10.5, 1.5);
+    CGContextAddLineToPoint(context, 10.5, 5.5);
+    CGContextAddLineToPoint(context, 14.5, 5.5);
+    CGContextStrokePath(context);
+    // A hill and a sun.
+    CGContextSetRGBFillColor(context, 0.45, 0.65, 0.4, 1);
+    CGContextMoveToPoint(context, 2, 14);
+    CGContextAddLineToPoint(context, 6, 9);
+    CGContextAddLineToPoint(context, 9, 12);
+    CGContextAddLineToPoint(context, 11, 10);
+    CGContextAddLineToPoint(context, 14, 14);
+    CGContextClosePath(context);
+    CGContextFillPath(context);
+    CGContextSetRGBFillColor(context, 0.85, 0.6, 0.3, 1);
+    CGContextFillEllipseInRect(context, CGRectMake(4, 4, 3, 3));
+}
+
 // A checkbox: a rounded square with a grey border, filled with the
 // accent colour and a white tick when checked. A radio: a circle, with
 // a white dot when checked.
@@ -172,6 +206,11 @@ void draw_control(CGContextRef context, const paint::DrawControl& c) {
     CGContextSaveGState(context);
     if (c.disabled) CGContextSetAlpha(context, 0.5);
     paint::Rect r = c.rect;
+    if (c.kind == Kind::BrokenImage) {
+        draw_broken_image(context, c.rect);
+        CGContextRestoreGState(context);
+        return;
+    }
     if (c.kind == Kind::SelectArrow) {
         // A small chevron, centred in its space.
         double cx = r.x + r.width / 2, cy = r.y + r.height / 2;
@@ -274,6 +313,18 @@ void draw(CGContextRef context, const paint::DisplayList& list, double top, doub
             draw_control(context, *c);
         } else if (auto* f = std::get_if<paint::DrawFocusRing>(&command)) {
             draw_focus_ring(context, *f);
+        } else if (auto* i = std::get_if<paint::DrawImage>(&command)) {
+            if (i->rect.y > bottom || i->rect.y + i->rect.height < top) continue;
+            CGImageRef image = image_ref(i->image);
+            if (!image) continue;
+            // CoreGraphics draws images bottom up, so the context is
+            // flipped back for it.
+            CGContextSaveGState(context);
+            CGContextSetInterpolationQuality(context, kCGInterpolationHigh);
+            CGContextTranslateCTM(context, i->rect.x, i->rect.y + i->rect.height);
+            CGContextScaleCTM(context, 1, -1);
+            CGContextDrawImage(context, CGRectMake(0, 0, i->rect.width, i->rect.height), image);
+            CGContextRestoreGState(context);
         }
     }
 }

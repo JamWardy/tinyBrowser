@@ -16,7 +16,8 @@
 
 namespace bindings {
 
-class Page;
+class ScriptHost;
+class BrowserHooks;
 
 // An event (DOM 2.2), with the fields every event interface tinybrowser
 // has needs; `info` says which interface it is.
@@ -114,14 +115,14 @@ public:
 
 class Location : public dom::ScriptWrappable {
 public:
-    Page* page;
-    explicit Location(Page* p) : page(p) {}
+    ScriptHost* script_host;
+    explicit Location(ScriptHost* p) : script_host(p) {}
 };
 
 class History : public dom::ScriptWrappable {
 public:
-    Page* page;
-    explicit History(Page* p) : page(p) {}
+    ScriptHost* script_host;
+    explicit History(ScriptHost* p) : script_host(p) {}
 };
 
 class Navigator : public dom::ScriptWrappable {};
@@ -134,13 +135,13 @@ public:
     // Which area, for telling the browser of each change.
     bool local = true;
     std::string origin;
-    Page* page = nullptr;
+    ScriptHost* script_host = nullptr;
 };
 class Crypto : public dom::ScriptWrappable {};
 
 class Window : public dom::EventTarget {
 public:
-    Page* page = nullptr;
+    ScriptHost* script_host = nullptr;
     std::u16string name;
 };
 
@@ -175,6 +176,34 @@ public:
     // is immutable; false if the guard leaves it out.
     bool validate(const std::string& name, const std::string& value, const char* method) const;
 };
+
+// What a blob is made of, as it's sent to the browser: bytes, or a
+// range of a blob it holds already.
+struct BlobRange {
+    std::string uuid;
+    uint64_t offset, length;
+};
+using BlobItem = std::variant<std::string, BlobRange>;
+
+// A blob: its bytes are in the browser, under its id; this holds its
+// size and type, and releases the bytes when it goes.
+class Blob : public Owned {
+public:
+    BrowserHooks* hooks = nullptr;
+    std::string uuid;
+    uint64_t size = 0;
+    std::u16string type;
+    ~Blob() override;
+};
+
+class File : public Blob {
+public:
+    std::u16string name;
+    double last_modified = 0;
+};
+
+// A new blob of these parts, registered with the browser.
+Blob* make_blob(std::vector<BlobItem> items, uint64_t size, std::u16string type, Blob* blob = nullptr);
 
 class Response : public Owned {
 public:

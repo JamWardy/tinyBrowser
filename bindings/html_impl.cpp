@@ -3,7 +3,7 @@
 
 #include <cmath>
 
-#include "bindings/page.h"
+#include "bindings/script_host.h"
 #include "build/bindings/impl.h"
 #include "forms/submit.h"
 #include "forms/validation.h"
@@ -36,7 +36,7 @@ void set_text(Node& n, const std::u16string& text) {
     if (!text.empty()) n.append_child(n.document().create<dom::Text>(to_dom(text)));
 }
 
-BrowserHooks& hooks() { return current_page()->hooks; }
+BrowserHooks& hooks() { return current_script_host()->hooks; }
 
 int32_t non_negative_attribute(dom::Element& e, const char32_t* name, int32_t fallback) {
     auto v = e.attribute(name);

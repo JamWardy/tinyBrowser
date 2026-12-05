@@ -11,6 +11,7 @@
 
 #include "bindings/objects.h"
 #include "html/tree_builder.h"
+#include "images/image_element.h"
 #include "net/http.h"
 
 namespace bindings {
@@ -28,6 +29,9 @@ public:
     virtual size_t history_length() = 0;
     // A task changed something: style, layout and paint again.
     virtual void rendering_needed() = 0;
+    // An element's content box as laid out now, laying out first if
+    // anything changed; none if it isn't rendered.
+    virtual std::optional<paint::Rect> content_box(const dom::Element& element) = 0;
     virtual double viewport_width() = 0;
     virtual double viewport_height() = 0;
     virtual double scroll_y() = 0;
@@ -44,6 +48,12 @@ public:
     virtual void report_validity(forms::Control& control) = 0;
     // Fetch, in the browser: throws net::NetworkError or net::CorsError.
     virtual net::Response fetch(const net::Request& request) = 0;
+    // Blobs, kept in the browser by the ids the page makes.
+    virtual void register_blob(const std::string& uuid, const std::string& type, const std::vector<BlobItem>& items) = 0;
+    virtual void release_blob(const std::string& uuid) = 0;
+    virtual std::string read_blob(const std::string& uuid) = 0;
+    virtual void register_blob_url(const net::Url& url, const std::string& uuid) = 0;
+    virtual void revoke_blob_url(const net::Url& url) = 0;
     // A copy of an origin's localStorage or sessionStorage area, read
     // from the browser the first time; each change is sent back.
     virtual storage::Area& storage_area(bool local, const std::string& origin) = 0;
@@ -52,10 +62,10 @@ public:
     virtual void storage_clear(bool local, const std::string& origin) = 0;
 };
 
-class Page : public js::Host, public html::ParseHooks {
+class ScriptHost : public js::Host, public html::ParseHooks, public images::Loader {
 public:
-    explicit Page(BrowserHooks& hooks);
-    ~Page() override;
+    explicit ScriptHost(BrowserHooks& hooks);
+    ~ScriptHost() override;
 
     BrowserHooks& hooks;
     js::Realm* realm = nullptr;
@@ -101,6 +111,13 @@ public:
     void promise_rejected(js::Object* promise, bool handled) override;
     // html::ParseHooks
     void document_created(dom::Document& document) override;
+    // images::Loader (bindings/images.cpp)
+    void update_image_data(images::ImageElement& image) override;
+    // loading="lazy": the rest of "update the image data", once the image
+    // is near the viewport (HTML's lazy load resumption steps).
+    void resume_lazy_load(images::ImageElement& image);
+    // decode()'s promise, settled now in a task if nothing's pending.
+    void wait_for_decode(images::ImageElement& image, js::ArrayObject* functions);
     void script_end_tag(dom::Element& script) override;
 
 private:
@@ -117,6 +134,8 @@ private:
     net::Request script_request(const net::Url& url, bool module, const std::optional<std::u32string>& crossorigin);
     std::optional<std::u16string> fetch_script(dom::Element& script, net::Url& url, bool module);
     void run_pending(PendingScript& s);
+    void fetch_image(images::ImageElement& image, net::Url url);
+    void settle_decodes(images::ImageElement& image);
     void drain_tasks();
     void schedule_drain();
     void finish_parsing();
@@ -144,8 +163,11 @@ private:
     std::vector<PendingScript> deferred_;
     std::set<dom::Element*> started_scripts_;
     bool performing_checkpoint_ = false;
+    // decode() promises waiting on their image's fetch, as their resolve
+    // and reject functions.
+    std::multimap<images::ImageElement*, js::ArrayObject*> decodes_;
 };
 
-Page* current_page();
+ScriptHost* current_script_host();
 
 }  // namespace bindings

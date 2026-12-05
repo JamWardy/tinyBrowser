@@ -13,7 +13,7 @@
 #include <sandbox.h>
 #include <unistd.h>
 
-#include "bindings/page.h"
+#include "bindings/script_host.h"
 #include "build/bindings/impl.h"
 #include "build/ipc/page.h"
 #include "css/cascade.h"
@@ -23,24 +23,23 @@
 #include "forms/validation.h"
 #include "html/input.h"
 #include "html/tree_builder.h"
+#include "images/image_element.h"
 #include "layout/layout.h"
 #include "net/fetch.h"
 #include "net/http.h"
 #include "net/url.h"
 #include "paint/paint.h"
 #include "platform/platform.h"
+#include "renderer/focus.h"
+#include "renderer/select_popup.h"
+#include "renderer/validation_bubble.h"
 #include "storage/storage.h"
 #include "util/utf8.h"
 
 namespace {
 
-// The flat tree's parent: a shadow root's is its host.
-dom::Element* flat_parent(const dom::Node& node) {
-    dom::Node* parent = node.parent();
-    if (!parent) return nullptr;
-    if (parent->type() == dom::Node::Type::ShadowRoot) return static_cast<dom::ShadowRoot*>(parent)->host();
-    return parent->as_element();
-}
+using renderer::flat_parent;
+using renderer::is_link;
 
 // The element a hit node is or is in.
 dom::Element* element_of(const dom::Node* node) {
@@ -53,8 +52,6 @@ forms::TextControl* as_text_control(dom::Element* e) {
     if (auto* input = dynamic_cast<forms::InputElement*>(e)) return input->is_text_field() ? input : nullptr;
     return dynamic_cast<forms::TextAreaElement*>(e);
 }
-
-bool is_link(const dom::Element& e) { return (e.is_html(U"a") || e.is_html(U"area")) && e.has_attribute(U"href"); }
 
 // Elements with activation behaviour, as the HTML spec gives them, and
 // select, which opens its drop-down.
@@ -71,26 +68,6 @@ dom::Element* activation_target(dom::Element* e) {
     for (; e; e = flat_parent(*e))
         if (has_activation(*e)) return e;
     return nullptr;
-}
-
-std::optional<long> tabindex(const dom::Element& e) {
-    auto v = e.attribute(U"tabindex");
-    if (!v) return std::nullopt;
-    size_t i = 0;
-    while (i < v->size() && ((*v)[i] == ' ' || (*v)[i] == '\t' || (*v)[i] == '\n')) i++;
-    bool negative = i < v->size() && (*v)[i] == '-';
-    if (negative || (i < v->size() && (*v)[i] == '+')) i++;
-    if (i == v->size() || (*v)[i] < '0' || (*v)[i] > '9') return std::nullopt;
-    long n = 0;
-    while (i < v->size() && (*v)[i] >= '0' && (*v)[i] <= '9' && n < 1'000'000) n = n * 10 + ((*v)[i++] - '0');
-    return negative ? -n : n;
-}
-
-void each_element(dom::Node& root, const std::function<void(dom::Element&)>& visit) {
-    for (dom::Node* child : root.children()) {
-        if (dom::Element* e = child->as_element()) visit(*e);
-        each_element(*child, visit);
-    }
 }
 
 // An element in a shadow tree, as it's seen from outside: its host.
@@ -116,18 +93,21 @@ bool disabled(const dom::Element& e) { return forms::can_be_disabled(e) && forms
 
 std::u16string u16(const std::u32string& s) { return bindings::from_dom(s); }
 
-const css::Rgba kHighlight{0xB4, 0xD7, 0xFF, 1};
-const css::Rgba kGrey{0x76, 0x76, 0x76, 1};
-
-// One window's page and its history.
-class Renderer : public ipc::Renderer, public bindings::BrowserHooks {
+// One window's page: it runs the page, handles its input and draws it.
+class RendererImpl : public ipc::Renderer, public bindings::BrowserHooks {
 public:
-    explicit Renderer(std::shared_ptr<ipc::Channel> channel) : host_(std::move(channel)) { blink(); }
+    explicit RendererImpl(std::shared_ptr<ipc::Channel> channel) : host_(std::move(channel)) { blink(); }
 
     // ---- Loading, as the browser commits each navigation ----
 
-    void CommitNavigation(net::Url url, std::string content_type, std::string body) override {
-        load(url, html::input_stream(content_type, body));
+    void CommitNavigation(net::Url url, std::optional<std::string> content_type, std::string body) override {
+        std::u32string input;
+        try {
+            input = html::input_stream(content_type, body);
+        } catch (const html::UnsupportedPage& e) {
+            input = error_page(e.what());
+        }
+        load(url, std::move(input));
     }
 
     void CommitFailedNavigation(net::Url url, std::string message) override { load(url, error_page(message)); }
@@ -138,16 +118,16 @@ public:
         if (!doc()) return;
         net::Url old = doc()->url();
         doc()->set_url(url);
-        auto saved = page_->saved_states.find(state_id);
-        page_->state = saved == page_->saved_states.end() ? js::Value::null() : saved->second;
+        auto saved = script_host_->saved_states.find(state_id);
+        script_host_->state = saved == script_host_->saved_states.end() ? js::Value::null() : saved->second;
         bindings::Event* pop = new_event(bindings::kInfo_PopStateEvent, u"popstate", false, false);
-        pop->state = page_->state;
-        bindings::dispatch(*pop, page_->window);
+        pop->state = script_host_->state;
+        bindings::dispatch(*pop, script_host_->window);
         if (old.serialise(true) == url.serialise(true) && old.fragment != url.fragment) {
             bindings::Event* hash = new_event(bindings::kInfo_HashChangeEvent, u"hashchange", false, false);
             hash->old_url = bindings::from_dom(util::utf8_decode(old.serialise()));
             hash->new_url = bindings::from_dom(util::utf8_decode(url.serialise()));
-            bindings::dispatch(*hash, page_->window);
+            bindings::dispatch(*hash, script_host_->window);
         }
         end_task();
     }
@@ -161,7 +141,11 @@ public:
         send_frame(false);
     }
 
-    void Scrolled(double y) override { scroll_y_ = y; }
+    void Scrolled(double y) override {
+        scroll_y_ = y;
+        if (!boxes_) return;
+        load_lazy_images();
+    }
 
 private:
     // Styles are computed again for each layout, as vw and vh depend on
@@ -180,13 +164,30 @@ private:
 
     double height() const { return boxes_ ? boxes_->y + boxes_->height + boxes_->margin[css::kBottom] : 0; }
 
-    // The display list to the browser, with each font it hasn't had.
-    void send_display_list(bool new_document) {
-        std::vector<ipc::Font> fonts;
-        for (const paint::Command& command : display_list_)
+    // The fonts and images a display list uses that the browser hasn't
+    // had.
+    void collect_resources(const paint::DisplayList& list, std::vector<ipc::Font>& fonts,
+                           std::vector<ipc::Image>& images) {
+        for (const paint::Command& command : list) {
             if (auto* text = std::get_if<paint::DrawText>(&command); text && sent_fonts_.insert(text->font).second)
                 fonts.push_back({text->font, platform::font_request(text->font)});
-        host_.Frame(display_list_, fonts, height(), new_document);
+            if (auto* draw = std::get_if<paint::DrawImage>(&command); draw && !sent_images_.count(draw->image))
+                if (const platform::DecodedImage* image = images::pixels(draw->image)) {
+                    sent_images_.insert(draw->image);
+                    images.push_back({draw->image, image->width, image->height, image->pixels});
+                }
+        }
+    }
+
+    // The display list to the browser, with each font it hasn't had.
+    // A new document's frame frees the last one's images in the browser,
+    // so they're sent again if they're still drawn.
+    void send_display_list(bool new_document) {
+        if (new_document) sent_images_.clear();
+        std::vector<ipc::Font> fonts;
+        std::vector<ipc::Image> images;
+        collect_resources(display_list_, fonts, images);
+        host_.Frame(display_list_, fonts, images, height(), new_document);
     }
 
     // Lays out, paints and sends the page.
@@ -203,7 +204,7 @@ public:
     void MouseDown(double x, double y, int clicks, bool shift) override {
         if (!boxes_) return;
         if (popup_) {
-            if (auto row = popup_row_at(x, y)) choose(*row);
+            if (auto row = popup_->row_at(x, y)) choose(*row);
             popup_.reset();
             end_task();
             changed();
@@ -265,7 +266,7 @@ public:
 
     void MouseMoved(double x, double y) override {
         if (!popup_) return;
-        auto row = popup_row_at(x, y);
+        auto row = popup_->row_at(x, y);
         if (row && *row != popup_->highlighted) {
             popup_->highlighted = *row;
             changed();
@@ -291,7 +292,7 @@ public:
     // ---- Typing ----
 
     // keydown or keyup at the focused element, or the body.
-    void KeyEvent(bool down, platform::Page::Key key, std::function<void(bool)> reply) override {
+    void KeyEvent(bool down, platform::WindowClient::Key key, std::function<void(bool)> reply) override {
         if (!doc() || popup_) return reply(true);
         dom::Element* target = doc()->focused();
         if (!target) target = body();
@@ -360,7 +361,7 @@ public:
     }
 
     void add_history_entry(const net::Url& url, bool replace) override {
-        page_->saved_states[host_.AddHistoryEntry(url, replace)] = page_->state;
+        script_host_->saved_states[host_.AddHistoryEntry(url, replace)] = script_host_->state;
     }
 
     void history_go(int delta) override { host_.HistoryGo(delta); }
@@ -378,6 +379,15 @@ public:
         });
     }
 
+    std::optional<paint::Rect> content_box(const dom::Element& element) override {
+        send_frame(false);
+        const layout::BlockBox* box = boxes_ ? layout::box_for(*boxes_, element) : nullptr;
+        if (!box) return std::nullopt;
+        using namespace css;
+        double left = box->border[kLeft] + box->padding[kLeft], top = box->border[kTop] + box->padding[kTop];
+        return paint::Rect{box->x + left, box->y + top, box->content_width(),
+                           box->height - top - box->border[kBottom] - box->padding[kBottom]};
+    }
     double viewport_width() override { return width_; }
     double viewport_height() override { return height_; }
     double scroll_y() override { return scroll_y_; }
@@ -390,24 +400,40 @@ public:
     }
 
     void alert(const std::u16string& message) override {
-        page_->paused = true;
+        script_host_->paused = true;
         host_.RunModalAlertDialog(js::to_utf8(message));
-        page_->paused = false;
+        script_host_->paused = false;
     }
 
     bool confirm(const std::u16string& message) override {
-        page_->paused = true;
+        script_host_->paused = true;
         bool ok = host_.RunModalConfirmDialog(js::to_utf8(message));
-        page_->paused = false;
+        script_host_->paused = false;
         return ok;
     }
 
     net::Response fetch(const net::Request& request) override {
-        auto [response, error, cors] = host_.Fetch(request);
-        if (response) return std::move(*response);
-        if (cors) throw net::CorsError(error);
-        throw net::NetworkError(error);
+        ipc::FetchResult result = host_.Fetch(request);
+        if (auto* cors = std::get_if<ipc::CorsError>(&result)) throw net::CorsError(cors->message);
+        if (auto* error = std::get_if<ipc::NetworkError>(&result)) throw net::NetworkError(error->message);
+        return std::move(std::get<net::Response>(result));
     }
+
+    void register_blob(const std::string& uuid, const std::string& type, const std::vector<bindings::BlobItem>& items) override {
+        std::vector<ipc::BlobItem> sent;
+        for (const bindings::BlobItem& item : items) {
+            if (auto* bytes = std::get_if<std::string>(&item)) sent.push_back(ipc::BlobBytes{*bytes});
+            else {
+                const auto& r = std::get<bindings::BlobRange>(item);
+                sent.push_back(ipc::BlobRange{r.uuid, r.offset, r.length});
+            }
+        }
+        host_.RegisterBlob(uuid, type, sent);
+    }
+    void release_blob(const std::string& uuid) override { host_.ReleaseBlob(uuid); }
+    std::string read_blob(const std::string& uuid) override { return host_.ReadBlob(uuid); }
+    void register_blob_url(const net::Url& url, const std::string& uuid) override { host_.RegisterBlobURL(url, uuid); }
+    void revoke_blob_url(const net::Url& url) override { host_.RevokeBlobURL(url); }
 
     storage::Area& storage_area(bool local, const std::string& origin) override {
         auto [it, added] = storage_.try_emplace({local, origin});
@@ -466,20 +492,19 @@ public:
     // Reporting the problem: focus, and the bubble under the control.
     void report_validity(forms::Control& control) override {
         move_focus(&control, true);
-        bubble_ = Bubble{&control, forms::validation_message(control)};
-        changed();
+        bubble_ = renderer::ValidationBubble{&control, forms::validation_message(control)};
         reveal(control);
     }
 
 private:
     // ---- Loading ----
 
-    dom::Document* doc() const { return page_ ? page_->document : nullptr; }
+    dom::Document* doc() const { return script_host_ ? script_host_->document : nullptr; }
 
     // Runs a task once the one running is done, and any dialog is gone.
     void later(std::function<void()> task) {
         platform::schedule(0, [this, task] {
-            if (page_ && page_->paused) later(task);
+            if (script_host_ && script_host_->paused) later(task);
             else task();
         });
     }
@@ -496,11 +521,11 @@ private:
         styles_.clear();
         display_list_.clear();
         // The page before its document: it unlinks the nodes' wrappers.
-        page_.reset();
+        script_host_.reset();
         document_.reset();
         linked_sheets_.clear();
-        page_ = std::make_unique<bindings::Page>(*this);
-        document_ = page_->load(std::move(input), url);
+        script_host_ = std::make_unique<bindings::ScriptHost>(*this);
+        document_ = script_host_->load(std::move(input), url);
         sheets_dirty_ = true;
         scroll_y_ = 0;
         send_frame(true);
@@ -516,8 +541,8 @@ private:
     // After a task the browser ran: microtasks, and nothing left
     // pointing at what its scripts took out of the document.
     void end_task() {
-        if (!page_) return;
-        page_->after_task();
+        if (!script_host_) return;
+        script_host_->after_task();
         if (dom::Element* f = doc()->focused(); f && !f->is_connected()) doc()->set_focus(nullptr, false);
         if (popup_ && !popup_->select->is_connected()) popup_.reset();
         if (bubble_ && !bubble_->control->is_connected()) bubble_.reset();
@@ -759,6 +784,24 @@ private:
         styles_ = css::compute_styles(*doc(), style_sheets_, width_, height_);
         boxes_ = layout::build_box_tree(*doc(), styles_);
         if (boxes_) layout::layout_tree(*boxes_, width_, height_);
+        load_lazy_images();
+    }
+
+    // loading="lazy" images whose boxes come within Blink's margin of
+    // the viewport load, as the spec's lazy load intersection observer
+    // finds them. The margin is Blink's for an unknown connection.
+    void load_lazy_images() {
+        constexpr double kLazyLoadingMargin = 3000;
+        std::vector<images::ImageElement*> near;
+        forms::each_element(*doc(), [&](dom::Element& e) {
+            auto* image = dynamic_cast<images::ImageElement*>(&e);
+            if (!image || image->pending != images::ImageElement::Pending::Lazy) return;
+            const layout::BlockBox* box = boxes_ ? layout::box_for(*boxes_, *image) : nullptr;
+            if (!box) return;
+            if (box->y + box->height >= scroll_y_ - kLazyLoadingMargin && box->y <= scroll_y_ + height_ + kLazyLoadingMargin)
+                near.push_back(image);
+        });
+        for (images::ImageElement* image : near) script_host_->resume_lazy_load(*image);
     }
 
     void paint() {
@@ -835,26 +878,7 @@ private:
 
     // ---- Focus ----
 
-    // Shown: it and its flat-tree ancestors have a display.
-    bool rendered(const dom::Element& e) const {
-        for (const dom::Element* a = &e; a; a = flat_parent(*a)) {
-            auto it = styles_.find(a);
-            if (it == styles_.end() || it->second->display == css::Display::None) return false;
-        }
-        return true;
-    }
-
-    // The HTML spec's focusable areas, less what isn't shown or is
-    // disabled.
-    bool focusable(const dom::Element& e) const {
-        if (e.shadow_host()) return false;
-        bool kind = is_link(e) || dynamic_cast<const forms::ButtonElement*>(&e) ||
-                    dynamic_cast<const forms::SelectElement*>(&e) ||
-                    dynamic_cast<const forms::TextAreaElement*>(&e) || tabindex(e).has_value();
-        if (auto* input = dynamic_cast<const forms::InputElement*>(&e)) kind = input->type() != forms::InputType::Hidden;
-        if (!kind || !rendered(e)) return false;
-        return !(forms::can_be_disabled(e) && forms::is_disabled(e));
-    }
+    bool focusable(const dom::Element& e) const { return renderer::focusable(e, styles_); }
 
     // The focus update steps: change and blur where it was, then focus
     // where it goes; a blur listener that moves focus wins.
@@ -890,25 +914,9 @@ private:
         bindings::dispatch(*in, *element);
     }
 
-    // The sequential focus navigation order: positive tabindexes first,
-    // by value, then 0 or none in tree order; negative ones are skipped.
     void tab(bool backward) {
-        std::vector<std::pair<long, dom::Element*>> order;
-        each_element(*doc(), [&](dom::Element& e) {
-            if (!focusable(e)) return;
-            long index = tabindex(e).value_or(0);
-            if (index >= 0) order.push_back({index, &e});
-        });
-        std::stable_sort(order.begin(), order.end(), [](const auto& a, const auto& b) {
-            return (a.first == 0 ? LONG_MAX : a.first) < (b.first == 0 ? LONG_MAX : b.first);
-        });
-        if (order.empty()) return;
-        long current = -1;
-        for (size_t i = 0; i < order.size(); i++)
-            if (order[i].second == doc()->focused()) current = static_cast<long>(i);
-        long n = static_cast<long>(order.size());
-        long next = current < 0 ? (backward ? n - 1 : 0) : ((current + (backward ? -1 : 1)) % n + n) % n;
-        dom::Element* element = order[next].second;
+        dom::Element* element = renderer::tab_target(*doc(), styles_, backward);
+        if (!element) return;
         move_focus(element, true);
         if (doc()->focused() != element) return;
         // Tabbing into a text control selects its text, as macOS fields do.
@@ -918,11 +926,7 @@ private:
     }
 
     void autofocus() {
-        dom::Element* found = nullptr;
-        each_element(*doc(), [&](dom::Element& e) {
-            if (!found && e.has_attribute(U"autofocus") && focusable(e)) found = &e;
-        });
-        if (found) move_focus(found, true);
+        if (dom::Element* found = renderer::autofocus_target(*doc(), styles_)) move_focus(found, true);
     }
 
     void reveal(const dom::Element& element) {
@@ -1064,49 +1068,16 @@ private:
     };
 
     void open_popup(forms::SelectElement& select) {
-        Popup popup{&select, {}};
-        for (dom::Node* child : select.children()) {
-            if (auto* option = dynamic_cast<forms::OptionElement*>(child)) {
-                popup.rows.push_back({option, option->label(), option->disabled(), false});
-            } else if (dom::Element* group = child->as_element(); group && group->is_html(U"optgroup")) {
-                popup.rows.push_back({nullptr, group->attribute(U"label").value_or(U""), true, false});
-                for (dom::Node* grandchild : group->children())
-                    if (auto* option = dynamic_cast<forms::OptionElement*>(grandchild))
-                        popup.rows.push_back({option, option->label(), option->disabled(), true});
-            }
-        }
-        if (popup.rows.empty()) return;
-        for (size_t i = 0; i < popup.rows.size(); i++)
-            if (popup.rows[i].option && popup.rows[i].option == select.selected_option()) popup.highlighted = i;
-        popup_ = std::move(popup);
-    }
-
-    std::optional<size_t> popup_row_at(double x, double y) const {
-        const paint::Rect& r = popup_->rect;
-        if (x < r.x || x >= r.x + r.width || y < r.y || y >= r.y + r.height) return std::nullopt;
-        size_t row = static_cast<size_t>((y - r.y - 1) / popup_->row_height);
-        if (row >= popup_->rows.size() || !popup_->rows[row].option || popup_->rows[row].disabled) return std::nullopt;
-        return row;
+        if (auto popup = renderer::SelectPopup::open(select)) popup_ = std::move(popup);
     }
 
     void choose(size_t row) {
-        forms::SelectElement* select = popup_->select;
-        forms::OptionElement* before = select->selected_option();
-        select->select_by_user(popup_->rows[row].option);
-        select->user_validity = true;
-        if (select->selected_option() != before) fire_input_and_change(*select);
+        if (popup_->choose(row)) fire_input_and_change(*popup_->select);
     }
 
     void popup_command(const std::string& name) {
         if (name == "moveUp:" || name == "moveDown:") {
-            int direction = name == "moveUp:" ? -1 : 1;
-            for (long i = static_cast<long>(popup_->highlighted) + direction;
-                 i >= 0 && i < static_cast<long>(popup_->rows.size()); i += direction) {
-                if (popup_->rows[i].option && !popup_->rows[i].disabled) {
-                    popup_->highlighted = i;
-                    break;
-                }
-            }
+            popup_->step_highlight(name == "moveUp:" ? -1 : 1);
         } else if (name == "insertNewline:") {
             if (popup_->rows[popup_->highlighted].option) choose(popup_->highlighted);
             popup_.reset();
@@ -1115,24 +1086,10 @@ private:
         }
     }
 
-    // A closed select's arrow keys choose the option before or after.
     void step_select(forms::SelectElement& select, int direction) {
-        std::vector<forms::OptionElement*> options = select.options();
-        long at = -1;
-        for (size_t i = 0; i < options.size(); i++)
-            if (options[i] == select.selected_option()) at = static_cast<long>(i);
-        for (long i = at + direction; i >= 0 && i < static_cast<long>(options.size()); i += direction) {
-            if (!options[i]->disabled()) {
-                select.select_by_user(options[i]);
-                select.user_validity = true;
-                fire_input_and_change(select);
-                return;
-            }
-        }
+        if (renderer::step_select(select, direction)) fire_input_and_change(select);
     }
 
-    // The list, under the select (or above if there's no room below), in
-    // the select's font.
     void paint_popup() {
         if (!popup_) return;
         const layout::BlockBox* box = layout::box_for(*boxes_, *popup_->select);
@@ -1140,75 +1097,18 @@ private:
             popup_.reset();
             return;
         }
-        const css::ComputedStyle& s = *box->style;
-        paint::FontId font = platform::font_for(s.font_family, s.font_size, s.font_weight, s.italic);
-        paint::FontId bold = platform::font_for(s.font_family, s.font_size, 700, s.italic);
-        const auto& m = platform::font_metrics(font);
-        double row_height = std::ceil(m.ascent + m.descent + m.line_gap) + 4;
-        double widest = 0;
-        for (const PopupRow& row : popup_->rows)
-            widest = std::max(widest, platform::text_width(row.option ? font : bold, row.label) + (row.indented ? 22 : 12));
-        double width = std::max(box->width, widest + 12);
-        double height = row_height * popup_->rows.size() + 2;
-        double top = box->y + box->height;
-        double view_top = scroll_y_;
-        if (top + height > view_top + height_ && box->y - height >= view_top) top = box->y - height;
-        popup_->rect = {box->x, top, width, height};
-        popup_->row_height = row_height;
-
-        display_list_.push_back(paint::FillRect{popup_->rect, css::Rgba{255, 255, 255, 1}});
-        display_list_.push_back(
-            paint::DrawBorder{popup_->rect, {1, 1, 1, 1}, {kGrey, kGrey, kGrey, kGrey},
-                              {css::BorderStyle::Solid, css::BorderStyle::Solid, css::BorderStyle::Solid,
-                               css::BorderStyle::Solid}});
-        for (size_t i = 0; i < popup_->rows.size(); i++) {
-            const PopupRow& row = popup_->rows[i];
-            double y = top + 1 + i * row_height;
-            if (i == popup_->highlighted && row.option)
-                display_list_.push_back(paint::FillRect{{box->x + 1, y, width - 2, row_height}, kHighlight});
-            css::Rgba colour = row.option && !row.disabled ? css::Rgba{0, 0, 0, 1} : css::Rgba{0x6D, 0x6D, 0x6D, 1};
-            if (!row.option) colour = {0, 0, 0, 1};
-            display_list_.push_back(paint::DrawText{box->x + (row.indented ? 16 : 6), y + 2 + m.ascent, row.label,
-                                                    row.option ? font : bold, colour});
-        }
+        popup_->paint(*box, scroll_y_, height_, display_list_);
     }
 
-    // ---- The validation bubble ----
-
-    struct Bubble {
-        forms::Control* control;
-        std::u32string message;
-    };
-
-    // Under the control: a warning sign and the message, in a white box.
     void paint_bubble() {
         if (!bubble_) return;
-        const layout::BlockBox* box = layout::box_for(*boxes_, *bubble_->control);
-        if (!box) return;
-        paint::FontId font = platform::font_for({{U"system-ui", true}}, 13, 400, false);
-        paint::FontId bold = platform::font_for({{U"system-ui", true}}, 13, 700, false);
-        const auto& m = platform::font_metrics(font);
-        double text_width = platform::text_width(font, bubble_->message);
-        paint::Rect rect{box->x, box->y + box->height + 6, text_width + 46, std::ceil(m.ascent + m.descent) + 20};
-        css::Rgba border{0xC4, 0xC4, 0xC4, 1};
-        display_list_.push_back(paint::FillRect{rect, css::Rgba{255, 255, 255, 1}, {4, 4, 4, 4}});
-        display_list_.push_back(paint::DrawBorder{
-            rect, {1, 1, 1, 1}, {border, border, border, border},
-            {css::BorderStyle::Solid, css::BorderStyle::Solid, css::BorderStyle::Solid, css::BorderStyle::Solid},
-            {4, 4, 4, 4}});
-        double baseline = rect.y + 10 + m.ascent;
-        paint::Rect sign{rect.x + 10, rect.y + (rect.height - 16) / 2, 16, 16};
-        display_list_.push_back(paint::FillRect{sign, css::Rgba{0xF2, 0x99, 0x00, 1}, {3, 3, 3, 3}});
-        double mark = platform::text_width(bold, U"!");
-        display_list_.push_back(
-            paint::DrawText{sign.x + (16 - mark) / 2, baseline, U"!", bold, css::Rgba{255, 255, 255, 1}});
-        display_list_.push_back(paint::DrawText{rect.x + 34, baseline, bubble_->message, font, css::Rgba{0, 0, 0, 1}});
+        if (const layout::BlockBox* box = layout::box_for(*boxes_, *bubble_->control)) bubble_->paint(*box, display_list_);
     }
 
     ipc::RendererHostRemote host_;
     int navigation_ = 0;  // the latest navigation asked for
     int generation_ = 0;  // which load: tasks for an older one do nothing
-    std::unique_ptr<bindings::Page> page_;
+    std::unique_ptr<bindings::ScriptHost> script_host_;
     std::unique_ptr<dom::Document> document_;
     std::vector<css::StyleSheet> style_sheets_;
     bool sheets_dirty_ = false;
@@ -1221,6 +1121,7 @@ private:
     double width_ = 0, height_ = 0;
     double scroll_y_ = 0;  // the window's, as it last said
     std::set<paint::FontId> sent_fonts_;
+    std::set<paint::ImageId> sent_images_;
     bool caret_on_ = true;
     dom::Element* down_target_ = nullptr;      // what the mouse went down on
     int clicks_ = 0;
@@ -1232,8 +1133,8 @@ private:
     std::set<dom::Element*> clicking_;  // click() in progress
     // Copies of the browser's storage areas: local or session, and origin.
     std::map<std::pair<bool, std::string>, storage::Area> storage_;
-    std::optional<Popup> popup_;
-    std::optional<Bubble> bubble_;
+    std::optional<renderer::SelectPopup> popup_;
+    std::optional<renderer::ValidationBubble> bubble_;
 };
 
 }  // namespace
@@ -1273,8 +1174,8 @@ void enter_sandbox() {
     std::shared_ptr<ipc::Channel> channel = ipc::Channel::open(3);
     // The browser closed it, or is gone: there's no page left to show.
     channel->set_closed_handler([](bool) { _exit(0); });
-    static Renderer page(channel);
-    ipc::bind(*channel, page);
+    static RendererImpl renderer(channel);
+    ipc::bind(*channel, renderer);
     dispatch_main();
 }
 

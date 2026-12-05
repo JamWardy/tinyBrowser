@@ -193,7 +193,7 @@ std::optional<net::Request> submission_request(const FormElement& form, const do
         break;
     }
     request.headers.push_back({"Content-Type", type});
-    request.body = std::move(body);
+    request.body = net::Body{net::BodyBytes{std::move(body)}};
     return request;
 }
 

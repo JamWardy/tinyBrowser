@@ -43,7 +43,18 @@ struct Response {
 // Fetch's request modes, credentials modes and destinations.
 enum class Mode { Navigate, SameOrigin, NoCors, Cors };
 enum class Credentials { Omit, SameOrigin, Include };
-enum class Destination { Document, Style, Script, Fetch };
+enum class Destination { Document, Style, Script, Fetch, Image, Font };
+
+// A request body is a list of parts, as Chrome's ResourceRequestBody
+// is: bytes, or a blob the browser holds, by its id.
+struct BodyBytes {
+    std::string data;
+};
+struct BodyBlob {
+    std::string uuid;
+};
+using BodyElement = std::variant<BodyBytes, BodyBlob>;
+using Body = std::vector<BodyElement>;
 
 struct Request {
     std::string method = "GET";
@@ -51,7 +62,7 @@ struct Request {
     // Besides Host, User-Agent and Connection, which are always sent,
     // and Content-Length, sent with a body.
     std::vector<Header> headers;
-    std::optional<std::string> body;
+    std::optional<Body> body;
     // The serialised origin of the page asking for it; none for what
     // the user asks for, such as the URL tinybrowser starts on.
     std::optional<std::string> origin;
@@ -62,6 +73,9 @@ struct Request {
     // with an unsafe method or header is preflighted.
     bool unsafe_request = false;
 };
+
+// A body of bytes only, in one piece.
+std::string body_bytes(const Body& body);
 
 // Sends one request and reads its reply, following no redirects:
 // Fetch's HTTP-network fetch. Throws NetworkError.

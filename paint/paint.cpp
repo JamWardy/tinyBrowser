@@ -7,6 +7,7 @@
 #include <algorithm>
 
 #include "forms/elements.h"
+#include "images/image_element.h"
 #include "layout/layout.h"
 #include "platform/platform.h"
 
@@ -107,6 +108,50 @@ void paint_control(const BlockBox& box, DisplayList& list) {
     }
 }
 
+// An img's image, sized by object-fit in its content box and centred
+// there (object-position's initial 50% 50%), clipped to the content
+// box's curve (CSS Images 3 section 4.5, CSS Backgrounds 3 section 5.3).
+void paint_image(const BlockBox& box, DisplayList& list) {
+    auto* image = dynamic_cast<const images::ImageElement*>(box.element);
+    const images::Decoded* decoded = image && image->potentially_available() ? image->decoded() : nullptr;
+    if (!decoded) return;
+    const auto& s = *box.style;
+    using css::kBottom, css::kLeft, css::kRight, css::kTop;
+    Rect content{box.x + box.border[kLeft] + box.padding[kLeft], box.y + box.border[kTop] + box.padding[kTop],
+                 box.content_width(),
+                 box.height - box.border[kTop] - box.padding[kTop] - box.border[kBottom] - box.padding[kBottom]};
+    double nw = decoded->image().width, nh = decoded->image().height;
+    double contain = std::min(content.width / nw, content.height / nh);
+    double w = content.width, h = content.height;
+    switch (s.object_fit) {
+    case css::ObjectFit::Fill: break;
+    case css::ObjectFit::Contain: w = nw * contain, h = nh * contain; break;
+    case css::ObjectFit::Cover: {
+        double cover = std::max(content.width / nw, content.height / nh);
+        w = nw * cover, h = nh * cover;
+        break;
+    }
+    case css::ObjectFit::None: w = nw, h = nh; break;
+    case css::ObjectFit::ScaleDown: {
+        double scale = std::min(1.0, contain);
+        w = nw * scale, h = nh * scale;
+        break;
+    }
+    }
+    // The content box's curve: each radius less the border and padding
+    // beside it.
+    Radii radii = radii_of(s, box.width, box.height);
+    double insets[4][2] = {{box.border[kLeft] + box.padding[kLeft], box.border[kTop] + box.padding[kTop]},
+                           {box.border[kRight] + box.padding[kRight], box.border[kTop] + box.padding[kTop]},
+                           {box.border[kRight] + box.padding[kRight], box.border[kBottom] + box.padding[kBottom]},
+                           {box.border[kLeft] + box.padding[kLeft], box.border[kBottom] + box.padding[kBottom]}};
+    for (int i = 0; i < 4; i++) radii[i] = std::max(0.0, radii[i] - std::max(insets[i][0], insets[i][1]));
+    list.push_back(BeginClip{content, radii});
+    list.push_back(DrawImage{{content.x + (content.width - w) / 2, content.y + (content.height - h) / 2, w, h},
+                             decoded->frames[0].id});
+    list.push_back(EndClip{});
+}
+
 // An outline, outside the border box by its offset, drawn after the
 // box's contents (CSS Basic User Interface 4, section 3).
 void paint_outline(const BlockBox& box, DisplayList& list) {
@@ -148,7 +193,13 @@ void paint_block(const BlockBox& box, const BlockBox* skip_background, DisplayLi
         paint_background_and_border(s, {box.x, box.y, box.width, box.height}, box.border, &box != skip_background,
                                     list);
     }
-    if (box.element) paint_control(box, list);
+    if (box.element) {
+        paint_control(box, list);
+        paint_image(box, list);
+    }
+    if (box.broken_image_icon)
+        list.push_back(DrawControl{DrawControl::Kind::BrokenImage, {box.x, box.y, box.width, box.height}, false, false,
+                                   s.color});
     if (box.marker)
         list.push_back(DrawText{box.marker->x, box.marker->baseline, box.marker->text, box.marker->font,
                                 box.marker->colour});

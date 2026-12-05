@@ -2,6 +2,13 @@
 // computed display.
 
 #include "layout/box.h"
+#include "layout/layout.h"
+
+#include <functional>
+#include <unordered_map>
+
+#include "forms/elements.h"
+#include "images/image_element.h"
 
 namespace layout {
 
@@ -88,6 +95,12 @@ public:
         add_decoration(*box->style, decorations);
         box->decorations = decorations;
 
+        if (auto* image = dynamic_cast<const images::ImageElement*>(&element)) {
+            // An image shown has no boxes inside; one that can't be shown
+            // has its fallback.
+            if (!image->potentially_available()) add_image_fallback(*image, *box, link);
+            return box;
+        }
         Display d = box->style->display;
         if (d == Display::Table || d == Display::InlineTable) {
             Nodes children(children_of(element).begin(), children_of(element).end());
@@ -143,6 +156,74 @@ private:
     }
 
     const css::ComputedStyle& style_of(const dom::Element& e) { return *styles_.at(&e); }
+
+    // A broken img's fallback, the boxes Blink's alt-text shadow tree
+    // makes: a broken-image icon and the alt text. With a size of its own
+    // and no alt, it keeps that size, framed in silver, the icon only if
+    // there's room; otherwise it's as big as its contents, and the icon
+    // only shows if it represents something.
+    void add_image_fallback(const images::ImageElement& image, BlockBox& box, const dom::Element* link) {
+        const css::ComputedStyle& host = *box.style;
+        auto fixed = [](const css::LengthPercentageAuto& v) -> std::optional<double> {
+            if (auto* px = std::get_if<css::Px>(&v)) return px->v;
+            return std::nullopt;
+        };
+        bool w = !std::holds_alternative<css::Auto>(host.width), h = !std::holds_alternative<css::Auto>(host.height);
+        bool has_size = (w && h) || (host.aspect_ratio && (w || h));
+        bool replaced = image.fallback_as_replaced(has_size);
+        // Laid out as a block flow, which inline is inline-block.
+        box.own_style = std::make_unique<css::ComputedStyle>(host);
+        if (host.display == Display::Inline) box.own_style->display = Display::InlineBlock;
+        if (!replaced) {
+            box.own_style->width = css::Auto{};
+            box.own_style->height = css::Auto{};
+            box.own_style->aspect_ratio.reset();
+        }
+        box.style = box.own_style.get();
+
+        // Blink's ImageSmallerThanAltImage: 16px for the icon, 2 for the
+        // frame.
+        constexpr double kPixelsForAltImage = 18;
+        bool small = (fixed(host.width) && *fixed(host.width) < kPixelsForAltImage) ||
+                     (fixed(host.height) && *fixed(host.height) < kPixelsForAltImage);
+        bool icon = replaced ? !small : !image.represents_nothing();
+        std::u32string alt = image.attribute(U"alt").value_or(U"");
+
+        BlockBox* holder = &box;
+        if (replaced) {
+            auto container = std::make_unique<BlockBox>();
+            container->own_style = anonymous_style(host);
+            css::ComputedStyle& c = *container->own_style;
+            c.display = Display::FlowRoot;
+            c.overflow_x = c.overflow_y = css::Overflow::Hidden;
+            c.width = css::Percent{100};
+            c.height = css::Percent{100};
+            c.box_sizing = css::BoxSizing::BorderBox;
+            if (!small) {
+                for (int side = 0; side < 4; side++) {
+                    c.border_width[side] = 1;
+                    c.border_style[side] = css::BorderStyle::Solid;
+                    c.border_color[side] = css::Rgba{0xC0, 0xC0, 0xC0, 1};
+                    c.padding[side] = css::Px{1};
+                }
+            }
+            container->style = container->own_style.get();
+            holder = container.get();
+            box.children.push_back(std::move(container));
+        }
+        if (icon) {
+            auto glyph = std::make_unique<BlockBox>();
+            glyph->own_style = anonymous_style(*holder->style);
+            glyph->own_style->display = Display::InlineBlock;
+            glyph->own_style->width = css::Px{16};
+            glyph->own_style->height = css::Px{16};
+            glyph->style = glyph->own_style.get();
+            glyph->broken_image_icon = true;
+            holder->inline_content.push_back(Atomic{glyph.get()});
+            holder->atomic_boxes.push_back(std::move(glyph));
+        }
+        if (!alt.empty()) holder->inline_content.push_back(TextRun{alt, holder->style, link, {}, nullptr});
+    }
 
     static void add_decoration(const css::ComputedStyle& s, std::vector<Decoration>& decorations) {
         if (s.text_decoration_line) decorations.push_back({s.text_decoration_line, s.text_decoration_color});
@@ -246,7 +327,9 @@ private:
                 if (s.display == Display::ListItem) block->list_ordinal = ++ordinal;
                 flow.push_back(std::move(block));
             } else if (s.display == Display::InlineBlock || s.display == Display::InlineFlex ||
-                       s.display == Display::InlineGrid || s.display == Display::InlineTable) {
+                       s.display == Display::InlineGrid || s.display == Display::InlineTable ||
+                       dynamic_cast<const images::ImageElement*>(element)) {
+                // An inline img is atomic, replaced or showing its fallback.
                 // Decorations don't reach into atomic inlines.
                 auto block = block_for(*element, {}, inner_link);
                 flow.push_back(InlineItem{Atomic{block.get()}});

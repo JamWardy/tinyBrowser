@@ -3,7 +3,7 @@
 
 #include <chrono>
 
-#include "bindings/page.h"
+#include "bindings/script_host.h"
 #include "build/bindings/impl.h"
 #include "js/parser.h"
 
@@ -46,7 +46,7 @@ js::Value compile_handler(dom::EventTarget& target, const std::u16string& name) 
         std::printf("Uncaught SyntaxError: %s\n", e.what());
         return js::Value::null();
     } catch (const js::ThrowCompletion& e) {
-        if (Page* p = current_page()) p->report_exception(e.value);
+        if (ScriptHost* p = current_script_host()) p->report_exception(e.value);
         return js::Value::null();
     }
 }
@@ -88,7 +88,7 @@ void invoke(Event& event, dom::EventTarget& target, bool capturing) {
         }
         js::Value this_value = target_value(&target);
         js::Value event_value = wrap_event(&event);
-        Page* page = current_page();
+        ScriptHost* script_host = current_script_host();
         if (!l->handler.empty()) {
             // An event handler: called with the event; returning false
             // cancels the event.
@@ -98,7 +98,7 @@ void invoke(Event& event, dom::EventTarget& target, bool capturing) {
                 js::Value r = js::call(it->second, this_value, js::Args(&event_value, 1));
                 if (r.is_boolean() && !r.as_boolean() && event.cancelable) event.canceled = true;
             } catch (const js::ThrowCompletion& e) {
-                if (page) page->report_exception(e.value);
+                if (script_host) script_host->report_exception(e.value);
             }
         } else {
             event.in_passive_listener = l->passive;
@@ -112,7 +112,7 @@ void invoke(Event& event, dom::EventTarget& target, bool capturing) {
                     js::call(handle, callback, js::Args(&event_value, 1));
                 }
             } catch (const js::ThrowCompletion& e) {
-                if (page) page->report_exception(e.value);
+                if (script_host) script_host->report_exception(e.value);
             }
             event.in_passive_listener = false;
         }
@@ -363,7 +363,7 @@ std::u16string HashChangeEvent_get_oldURL(Event& self) { return self.old_url; }
 std::u16string HashChangeEvent_get_newURL(Event& self) { return self.new_url; }
 js::Value PromiseRejectionEvent_get_promise(Event& self) { return self.promise; }
 js::Value PromiseRejectionEvent_get_reason(Event& self) { return self.reason; }
-Window* UIEvent_get_view(Event&) { return current_page() ? &current_page()->window : nullptr; }
+Window* UIEvent_get_view(Event&) { return current_script_host() ? &current_script_host()->window : nullptr; }
 int32_t UIEvent_get_detail(Event& self) { return self.detail; }
 double MouseEvent_get_screenX(Event& self) { return self.screen_x; }
 double MouseEvent_get_screenY(Event& self) { return self.screen_y; }

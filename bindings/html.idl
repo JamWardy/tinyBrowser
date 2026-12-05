@@ -70,7 +70,9 @@ interface HTMLScriptElement : HTMLElement {
   attribute DOMString text;
 };
 
-[Impl=dom::Element]
+// Without srcset, sizes, useMap, isMap, referrerPolicy or
+// fetchPriority, which nothing here acts on.
+[Impl=images::ImageElement]
 interface HTMLImageElement : HTMLElement {
   [Reflect] attribute DOMString alt;
   [ReflectURL] attribute USVString src;

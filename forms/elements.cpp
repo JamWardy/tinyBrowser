@@ -6,6 +6,7 @@
 #include <string>
 
 #include "forms/validation.h"
+#include "images/image_element.h"
 
 namespace forms {
 
@@ -67,14 +68,6 @@ std::u32string text_content(const dom::Node& node) {
     return out;
 }
 
-// Each element in a tree, in tree order.
-void each_element(const dom::Node& root, const std::function<void(dom::Element&)>& visit) {
-    for (dom::Node* child : root.children()) {
-        if (dom::Element* e = child->as_element()) visit(*e);
-        each_element(*child, visit);
-    }
-}
-
 const dom::Node& root_of(const dom::Node& node) {
     const dom::Node* n = &node;
     while (n->parent()) n = n->parent();
@@ -95,18 +88,6 @@ dom::Element* new_div(dom::Document& document, std::u32string pseudo) {
     return div;
 }
 
-// The rules for parsing non-negative integers, leading whitespace and
-// trailing junk allowed.
-std::optional<long> non_negative_integer(const std::u32string& s) {
-    size_t i = 0;
-    while (i < s.size() && is_space(s[i])) i++;
-    if (i < s.size() && s[i] == '+') i++;
-    if (i == s.size() || s[i] < '0' || s[i] > '9') return std::nullopt;
-    long v = 0;
-    while (i < s.size() && s[i] >= '0' && s[i] <= '9' && v < 1'000'000'000) v = v * 10 + (s[i++] - '0');
-    return v;
-}
-
 // A select's display size: its size attribute if above zero, else 4
 // with multiple and 1 without.
 long display_size(const dom::Element& select) {
@@ -125,6 +106,24 @@ bool is_labelable(const dom::Element& e) {
 
 }  // namespace
 
+void each_element(const dom::Node& root, const std::function<void(dom::Element&)>& visit) {
+    for (dom::Node* child : root.children()) {
+        if (dom::Element* e = child->as_element()) visit(*e);
+        each_element(*child, visit);
+    }
+}
+
+std::optional<long> non_negative_integer(const std::u32string& s) {
+    size_t i = 0;
+    while (i < s.size() && is_space(s[i])) i++;
+    if (i < s.size() && s[i] == '+') i++;
+    if (i == s.size() || s[i] < '0' || s[i] > '9') return std::nullopt;
+    long v = 0;
+    while (i < s.size() && s[i] >= '0' && s[i] <= '9' && v < 1'000'000'000) v = v * 10 + (s[i++] - '0');
+    return v;
+}
+
+
 dom::Element* create_element(dom::Document& document, dom::Namespace ns, const std::u32string& name) {
     if (ns == dom::Namespace::Html) {
         if (name == U"form") return document.create<FormElement>(ns, name);
@@ -133,6 +132,7 @@ dom::Element* create_element(dom::Document& document, dom::Namespace ns, const s
         if (name == U"select") return document.create<SelectElement>(ns, name);
         if (name == U"option") return document.create<OptionElement>(ns, name);
         if (name == U"button") return document.create<ButtonElement>(ns, name);
+        if (name == U"img") return document.create<images::ImageElement>(ns, name);
     }
     return document.create<dom::Element>(ns, name);
 }
@@ -142,6 +142,8 @@ void element_created(dom::Element& e) {
         control->build_shadow_tree();
         control->reset();
     }
+    // An img made with a src starts loading it.
+    if (auto* image = dynamic_cast<images::ImageElement*>(&e); image && image->has_attribute(U"src")) image->update();
 }
 
 void prepare(dom::Document& document) {

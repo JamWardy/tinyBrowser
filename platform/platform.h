@@ -38,10 +38,33 @@ struct FontRequest {
 const FontRequest& font_request(paint::FontId font);
 double text_width(paint::FontId font, std::u32string_view text);
 
+// An image decoded with ImageIO, in the renderer as Blink decodes there:
+// a frame's pixels, 8-bit RGBA premultiplied, row by row.
+struct DecodedImage {
+    int width = 0, height = 0;
+    std::string pixels;
+};
+// All its frames, each with how long it shows in ms: one for a still
+// image, or an animated GIF's, played `plays` times, 0 for forever (as
+// Chromium's cc: no loop extension once, loop count 0 forever, N N+1
+// times). Null if ImageIO can't read the bytes.
+struct DecodedFrames {
+    struct Frame {
+        DecodedImage image;
+        double duration;
+    };
+    std::vector<Frame> frames;
+    int plays = 1;
+};
+std::optional<DecodedFrames> decode_image(std::string_view bytes);
+// The browser's copy of a renderer's image, to draw DrawImage with.
+paint::ImageId add_image(const DecodedImage& image);
+void remove_image(paint::ImageId image);
+
 // What the window shows, which the browser provides.
-class Page {
+class WindowClient {
 public:
-    virtual ~Page() = default;
+    virtual ~WindowClient() = default;
     // The viewport's size, in points; the page is laid out for it.
     virtual void layout(double width, double height) = 0;
     virtual double height() const = 0;
@@ -78,7 +101,7 @@ public:
 };
 
 // Opens the window on page and runs until the user quits.
-void run(Page& page);
+void run(WindowClient& client);
 
 void set_title(const std::string& title);
 // What the URL box shows, unless it's being edited.

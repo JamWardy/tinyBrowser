@@ -4,21 +4,14 @@
 // so the window never waits on a socket.
 
 #include <functional>
-#include <optional>
-#include <string>
 
-#include "net/http.h"
+#include "build/ipc/page.h"
+#include "net/fetch.h"
 
 namespace browser {
 
-struct FetchResult {
-    std::optional<net::Response> response;
-    std::string error;  // when there's no response
-    bool cors = false;  // whether it was CORS that blocked it
-};
-
-// Fetches the request on the network thread, then calls done with the
-// result on the main queue.
-void fetch(net::Request request, std::function<void(FetchResult)> done);
+// Fetches the request on the network thread, with the browser's blobs,
+// then calls done with the result on the main queue.
+void fetch(net::Request request, const net::BlobStore& blobs, std::function<void(ipc::FetchResult)> done);
 
 }  // namespace browser

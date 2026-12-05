@@ -10,7 +10,9 @@
 #include <vector>
 
 #include "dom/node.h"
+#include "util/uuid.h"
 #include "forms/elements.h"
+#include "images/image_element.h"
 #include "js/builtins.h"
 #include "js/interpreter.h"
 #include "js/runtime.h"
@@ -34,6 +36,8 @@ class URL;
 class URLSearchParams;
 class Headers;
 class Response;
+class Blob;
+class File;
 class DOMException;
 
 // An interface: its name, what it inherits, and how its objects answer
@@ -192,6 +196,11 @@ js::Value to_array(const std::vector<T>& items, F convert) {
 }
 
 // The DOM's strings are code points; scripts' are UTF-16.
+// Encoding's UTF-8 decode (6), which drops a byte order mark.
+std::u16string utf8_decode(std::string_view bytes);
+// A random version 4 UUID, as crypto.randomUUID() makes.
+using util::random_uuid;
+
 std::u32string to_dom(const std::u16string& s);
 std::u16string from_dom(const std::u32string& s);
 
