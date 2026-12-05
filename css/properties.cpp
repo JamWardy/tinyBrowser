@@ -1934,6 +1934,96 @@ std::optional<Longhands> parse_property(std::u32string_view name, const V& value
     return std::nullopt;
 }
 
+std::optional<FontFaceRule> parse_font_face(const std::vector<Declaration>& declarations) {
+    FontFaceRule face;
+    bool has_family = false, has_src = false;
+    for (const Declaration& d : declarations) {
+        std::u32string name = lowered(d.name);
+        Cursor c(d.value);
+        if (name == U"font-family") {
+            // One family name, not a generic one.
+            auto f = prop(U"font-family").parse(c);
+            if (!f || !c.at_end()) continue;
+            const auto& list = std::get<Families>(*f).list;
+            if (list.size() != 1 || list[0].generic) continue;
+            face.family = list[0].name;
+            has_family = true;
+        } else if (name == U"src") {
+            // url() [format()] [tech()], or local(), comma-separated; an
+            // entry in a format it doesn't read, or local(), is skipped
+            // (section 4.3).
+            std::vector<std::u32string> sources;
+            std::vector<V> entries(1);
+            for (const auto& v : d.value) {
+                if (v.is(T::Comma)) entries.emplace_back();
+                else if (!v.is_whitespace()) entries.back().push_back(v);
+            }
+            for (const V& e : entries) {
+                if (e.empty()) continue;
+                std::optional<std::u32string> url;
+                if (e[0].is(T::Url)) url = e[0].token()->value;
+                else if (const Function* f = e[0].function(); f && lowered(f->name) == U"url")
+                    for (const auto& a : f->value)
+                        if (a.is(T::String)) url = a.token()->value;
+                if (!url) continue;
+                bool readable = true;
+                for (size_t i = 1; i < e.size(); i++) {
+                    const Function* f = e[i].function();
+                    if (!f) readable = false;
+                    else if (lowered(f->name) == U"format") {
+                        static const std::u32string_view formats[] = {
+                            U"woff2", U"woff", U"truetype", U"opentype", U"woff2-variations", U"woff-variations",
+                            U"truetype-variations", U"opentype-variations"};
+                        bool known = false;
+                        for (const auto& a : f->value)
+                            if (a.token() && (a.is(T::String) || a.is(T::Ident)))
+                                known = std::find(std::begin(formats), std::end(formats), lowered(a.token()->value)) !=
+                                        std::end(formats);
+                        readable = readable && known;
+                    }
+                }
+                if (readable) sources.push_back(*url);
+            }
+            if (sources.empty()) continue;
+            face.sources = std::move(sources);
+            has_src = true;
+        } else if (name == U"font-weight") {
+            // auto, or one or two weights, a reversed range swapped.
+            if (keywords({U"auto"})(c) && c.at_end()) {
+                face.weight.reset();
+                continue;
+            }
+            std::vector<int> weights;
+            while (!c.at_end() && weights.size() < 2) {
+                if (auto k = keywords({U"normal", U"bold"})(c)) weights.push_back(keyword_of(*k) == U"bold" ? 700 : 400);
+                else if (auto n = number(c); n && *n >= 1 && *n <= 1000) weights.push_back(static_cast<int>(*n));
+                else break;
+            }
+            if (weights.empty() || !c.at_end()) continue;
+            int a = weights[0], b = weights.size() > 1 ? weights[1] : weights[0];
+            face.weight = std::pair{std::min(a, b), std::max(a, b)};
+        } else if (name == U"font-style") {
+            auto k = keywords({U"auto", U"normal", U"italic", U"oblique"})(c);
+            if (!k) continue;
+            // An oblique's angles are read past, not used.
+            while (c.peek() && c.peek()->is(T::Dimension)) c.next();
+            if (!c.at_end()) continue;
+            auto w = keyword_of(*k);
+            face.style = w == U"italic" ? FontFaceRule::Style::Italic : w == U"oblique" ? FontFaceRule::Style::Oblique
+                                                                                       : FontFaceRule::Style::Normal;
+        } else if (name == U"font-display") {
+            auto k = keywords({U"auto", U"block", U"swap", U"fallback", U"optional"})(c);
+            if (!k || !c.at_end()) continue;
+            auto w = keyword_of(*k);
+            using D = FontFaceRule::Display;
+            face.display = w == U"block" ? D::Block : w == U"swap" ? D::Swap : w == U"fallback" ? D::Fallback
+                         : w == U"optional" ? D::Optional : D::Auto;
+        }
+    }
+    if (!has_family || !has_src) return std::nullopt;
+    return face;
+}
+
 double Calc::resolve(double basis) const { return censor(calc_value(*node, basis), non_negative); }
 
 int property_count() { return static_cast<int>(table().size()); }

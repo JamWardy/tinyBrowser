@@ -16,6 +16,7 @@ namespace {
 struct LoadedFont {
     FontRequest request;
     CTFontRef font;
+    bool hidden;
     FontMetrics metrics;
     std::unordered_map<std::u32string, double> widths;  // layout measures the same words often
 };
@@ -77,15 +78,32 @@ CTFontRef find_font(const std::vector<css::FontFamily>& families, double size) {
     return family_font(U"Times", size);
 }
 
+FontMetrics metrics_of(CTFontRef font) {
+    return {CTFontGetAscent(font),    CTFontGetDescent(font),
+            CTFontGetLeading(font),   CTFontGetXHeight(font),
+            // CoreText's y goes up, so this is negative.
+            -CTFontGetUnderlinePosition(font), CTFontGetUnderlineThickness(font)};
+}
+
+struct WebFont {
+    CFDataRef data;
+    CTFontDescriptorRef descriptor;
+};
+std::vector<WebFont>& web_fonts() {
+    static std::vector<WebFont> list;
+    return list;
+}
+
 }  // namespace
 
 CTFontRef font_ref(paint::FontId id) { return fonts()[id].font; }
 
-paint::FontId font_for(const std::vector<css::FontFamily>& families, double size, int weight, bool italic) {
-    static std::map<std::tuple<std::vector<std::u32string>, double, int, bool>, paint::FontId> cache;
+paint::FontId font_for(const std::vector<css::FontFamily>& families, double size, int weight, bool italic,
+                       bool hidden) {
+    static std::map<std::tuple<std::vector<std::u32string>, double, int, bool, bool>, paint::FontId> cache;
     std::vector<std::u32string> key_families;
     for (const auto& f : families) key_families.push_back((f.generic ? U"g:" : U"n:") + f.name);
-    auto key = std::make_tuple(key_families, size, weight >= 600, italic);
+    auto key = std::make_tuple(key_families, size, weight >= 600, italic, hidden);
     if (auto it = cache.find(key); it != cache.end()) return it->second;
 
     CTFontRef font = find_font(families, size);
@@ -97,11 +115,71 @@ paint::FontId font_for(const std::vector<css::FontFamily>& families, double size
             font = styled;
         }
     }
-    FontMetrics metrics{CTFontGetAscent(font),    CTFontGetDescent(font),
-                        CTFontGetLeading(font),   CTFontGetXHeight(font),
-                        // CoreText's y goes up, so this is negative.
-                        -CTFontGetUnderlinePosition(font), CTFontGetUnderlineThickness(font)};
-    fonts().push_back({{families, size, weight, italic}, font, metrics, {}});
+    fonts().push_back({{families, size, weight, italic, std::nullopt}, font, hidden, metrics_of(font), {}});
+    paint::FontId id = static_cast<paint::FontId>(fonts().size() - 1);
+    cache[key] = id;
+    return id;
+}
+
+bool font_hidden(paint::FontId id) { return fonts()[id].hidden; }
+
+bool family_installed(std::u32string_view name) {
+    static std::map<std::u32string, bool> known;
+    std::u32string key = lowered(std::u32string(name));
+    if (auto it = known.find(key); it != known.end()) return it->second;
+    CTFontRef font = family_font(name, 12);
+    if (font) CFRelease(font);
+    return known[key] = font != nullptr;
+}
+
+std::optional<int> add_web_font(std::string data) {
+    CFDataRef bytes = CFDataCreate(nullptr, reinterpret_cast<const UInt8*>(data.data()), data.size());
+    CTFontDescriptorRef descriptor = CTFontManagerCreateFontDescriptorFromData(bytes);
+    if (!descriptor) {
+        CFRelease(bytes);
+        return std::nullopt;
+    }
+    web_fonts().push_back({bytes, descriptor});
+    return static_cast<int>(web_fonts().size() - 1);
+}
+
+paint::FontId web_font_for(int web_font, double size, int weight) {
+    static std::map<std::tuple<int, double, int>, paint::FontId> cache;
+    auto key = std::make_tuple(web_font, size, weight);
+    if (auto it = cache.find(key); it != cache.end()) return it->second;
+    CTFontRef font = CTFontCreateWithFontDescriptor(web_fonts()[web_font].descriptor, size, nullptr);
+    // The weight axis, if it has one, at the weight asked for, which
+    // CoreText keeps within the axis's own range.
+    constexpr uint32_t kWght = 'wght';
+    if (CFArrayRef axes = CTFontCopyVariationAxes(font)) {
+        for (CFIndex i = 0; i < CFArrayGetCount(axes); i++) {
+            auto axis = static_cast<CFDictionaryRef>(CFArrayGetValueAtIndex(axes, i));
+            auto id = static_cast<CFNumberRef>(CFDictionaryGetValue(axis, kCTFontVariationAxisIdentifierKey));
+            uint32_t tag = 0;
+            CFNumberGetValue(id, kCFNumberSInt32Type, &tag);
+            if (tag != kWght) continue;
+            double value = weight;
+            CFNumberRef number = CFNumberCreate(nullptr, kCFNumberDoubleType, &value);
+            const void* keys[] = {id};
+            const void* values[] = {number};
+            CFDictionaryRef variation = CFDictionaryCreate(nullptr, keys, values, 1, &kCFTypeDictionaryKeyCallBacks,
+                                                           &kCFTypeDictionaryValueCallBacks);
+            const void* akeys[] = {kCTFontVariationAttribute};
+            const void* avalues[] = {variation};
+            CFDictionaryRef attributes = CFDictionaryCreate(nullptr, akeys, avalues, 1, &kCFTypeDictionaryKeyCallBacks,
+                                                            &kCFTypeDictionaryValueCallBacks);
+            CTFontDescriptorRef varied = CTFontDescriptorCreateWithAttributes(attributes);
+            CTFontRef with_weight = CTFontCreateCopyWithAttributes(font, size, nullptr, varied);
+            CFRelease(varied);
+            CFRelease(attributes);
+            CFRelease(variation);
+            CFRelease(number);
+            CFRelease(font);
+            font = with_weight;
+        }
+        CFRelease(axes);
+    }
+    fonts().push_back({{{}, size, weight, false, web_font}, font, false, metrics_of(font), {}});
     paint::FontId id = static_cast<paint::FontId>(fonts().size() - 1);
     cache[key] = id;
     return id;

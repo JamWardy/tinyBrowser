@@ -18,19 +18,18 @@ T mirror(T open) {
     }
 }
 
-// A block's contents, before they're sorted: declarations and rules in
-// the order they came. Only declarations are kept; rules nested in a
-// style rule are parsed and dropped.
+// A block's contents: its declarations, and the rules in it.
 struct BlockContents {
     std::vector<Declaration> declarations;
+    std::vector<Rule> rules;
 };
 
 class Parser {
 public:
     explicit Parser(std::vector<Token> tokens) : tokens_(std::move(tokens)) {}
 
-    std::vector<QualifiedRule> stylesheet_contents() {
-        std::vector<QualifiedRule> rules;
+    std::vector<Rule> stylesheet_contents() {
+        std::vector<Rule> rules;
         for (;;) {
             const Token& t = next();
             if (t.is(T::Whitespace) || t.is(T::CDO) || t.is(T::CDC)) {
@@ -38,7 +37,7 @@ public:
             } else if (t.is(T::EndOfFile)) {
                 return rules;
             } else if (t.is(T::AtKeyword)) {
-                consume_at_rule(false);
+                rules.push_back(consume_at_rule(false));
             } else if (auto rule = consume_qualified_rule(std::nullopt, false)) {
                 rules.push_back(std::move(*rule));
             }
@@ -54,14 +53,14 @@ public:
             } else if (t.is(T::EndOfFile) || t.is(T::RightCurly)) {
                 return contents;
             } else if (t.is(T::AtKeyword)) {
-                consume_at_rule(true);
+                contents.rules.push_back(consume_at_rule(true));
             } else {
                 size_t mark = index_;
                 if (auto declaration = consume_declaration(true)) {
                     contents.declarations.push_back(std::move(*declaration));
                 } else {
                     index_ = mark;
-                    consume_qualified_rule(T::Semicolon, true);
+                    if (auto rule = consume_qualified_rule(T::Semicolon, true)) contents.rules.push_back(std::move(*rule));
                 }
             }
         }
@@ -95,31 +94,35 @@ private:
         while (next().is(T::Whitespace)) discard();
     }
 
-    // The rule's name and prelude aren't needed, as no at-rule applies
-    // yet; this only finds where it ends.
-    void consume_at_rule(bool nested) {
-        discard();
+    Rule consume_at_rule(bool nested) {
+        Rule rule;
+        rule.at_keyword = consume().value;
+        for (char32_t& c : rule.at_keyword)
+            if (c >= 'A' && c <= 'Z') c += 0x20;
         for (;;) {
             const Token& t = next();
             if (t.is(T::Semicolon) || t.is(T::EndOfFile)) {
                 discard();
-                return;
+                return rule;
             }
             if (t.is(T::RightCurly)) {
-                if (nested) return;
-                discard();
+                if (nested) return rule;
+                rule.prelude.push_back({consume()});
                 continue;
             }
             if (t.is(T::LeftCurly)) {
-                consume_block();
-                return;
+                BlockContents contents = consume_block();
+                rule.has_block = true;
+                rule.declarations = std::move(contents.declarations);
+                rule.rules = std::move(contents.rules);
+                return rule;
             }
-            consume_component_value();
+            rule.prelude.push_back(consume_component_value());
         }
     }
 
-    std::optional<QualifiedRule> consume_qualified_rule(std::optional<T> stop, bool nested) {
-        QualifiedRule rule;
+    std::optional<Rule> consume_qualified_rule(std::optional<T> stop, bool nested) {
+        Rule rule;
         for (;;) {
             const Token& t = next();
             if (t.is(T::EndOfFile) || (stop && t.is(*stop))) return std::nullopt;
@@ -137,8 +140,10 @@ private:
                     }
                     return std::nullopt;
                 }
-                rule.declarations = consume_block().declarations;
-                if (nested) return std::nullopt;  // nested rules aren't applied
+                BlockContents contents = consume_block();
+                rule.has_block = true;
+                rule.declarations = std::move(contents.declarations);
+                rule.rules = std::move(contents.rules);
                 return rule;
             }
             rule.prelude.push_back(consume_component_value());
@@ -262,7 +267,7 @@ private:
 
 }  // namespace
 
-std::vector<QualifiedRule> parse_stylesheet(std::u32string_view text) {
+std::vector<Rule> parse_stylesheet(std::u32string_view text) {
     return Parser(tokenise(text)).stylesheet_contents();
 }
 

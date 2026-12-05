@@ -36,6 +36,7 @@ struct RendererProcess {
     ipc::RendererRemote remote;
     // Its font and image ids, and the browser's for each.
     std::map<paint::FontId, paint::FontId> fonts;
+    std::map<int, int> web_fonts;  // the renderer's ids to the browser's
     std::map<paint::ImageId, paint::ImageId> images;
 
     void remove_images() {
@@ -75,7 +76,7 @@ std::unique_ptr<RendererProcess> launch(std::optional<std::string> site, bool pr
         return nullptr;
     }
     auto channel = ipc::Channel::open(fds[0]);
-    return std::unique_ptr<RendererProcess>(new RendererProcess{pid, std::move(site), channel, ipc::RendererRemote(channel), {}, {}});
+    return std::unique_ptr<RendererProcess>(new RendererProcess{pid, std::move(site), channel, ipc::RendererRemote(channel), {}, {}, {}});
 }
 
 bool is_ascii_digit(char c) { return c >= '0' && c <= '9'; }
@@ -171,9 +172,9 @@ public:
 
     // ---- ipc::RendererHost: what the renderer asks for ----
 
-    void Frame(std::vector<paint::Command> list, std::vector<ipc::Font> fonts, std::vector<ipc::Image> images,
-               double height, bool new_document) override {
-        take_resources(fonts, images, new_document);
+    void Frame(std::vector<paint::Command> list, std::vector<ipc::WebFont> web_fonts, std::vector<ipc::Font> fonts,
+               std::vector<ipc::Image> images, double height, bool new_document) override {
+        take_resources(web_fonts, fonts, images, new_document);
         map_ids(list);
         frame_ = std::move(list);
         page_height_ = height;
@@ -181,11 +182,27 @@ public:
         else platform::page_updated();
     }
 
-    // A display list's new fonts and images, made the browser's own.
-    void take_resources(const std::vector<ipc::Font>& fonts, std::vector<ipc::Image>& images, bool new_document) {
-        for (const ipc::Font& f : fonts)
-            renderer_->fonts[f.id] =
-                platform::font_for(f.request.families, f.request.size, f.request.weight, f.request.italic);
+    // A display list's new web fonts, fonts and images, made the
+    // browser's own.
+    void take_resources(std::vector<ipc::WebFont>& web_fonts, const std::vector<ipc::Font>& fonts,
+                        std::vector<ipc::Image>& images, bool new_document) {
+        for (ipc::WebFont& w : web_fonts) {
+            if (renderer_->web_fonts.count(w.id)) throw ipc::BadMessage("a web font id sent twice");
+            auto id = platform::add_web_font(std::move(w.data));
+            if (!id) throw ipc::BadMessage("a web font CoreText can't read");
+            renderer_->web_fonts[w.id] = *id;
+        }
+        for (const ipc::Font& f : fonts) {
+            if (f.request.web_font) {
+                auto it = renderer_->web_fonts.find(*f.request.web_font);
+                if (it == renderer_->web_fonts.end()) throw ipc::BadMessage("a font from a web font it never sent");
+                renderer_->fonts[f.id] =
+                    platform::web_font_for(it->second, f.request.size, f.request.weight);
+            } else {
+                renderer_->fonts[f.id] = platform::font_for(f.request.families, f.request.size, f.request.weight,
+                                                            f.request.italic);
+            }
+        }
         if (new_document) renderer_->remove_images();
         for (ipc::Image& image : images) {
             if (image.width <= 0 || image.height <= 0 ||

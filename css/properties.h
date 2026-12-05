@@ -91,6 +91,23 @@ void apply_inherited(PropertyId id, ComputedStyle& style, const ComputedStyle& p
 // the same: whether a change between them reaches the children.
 bool inherited_equal(const ComputedStyle& a, const ComputedStyle& b);
 
+// An @font-face rule (CSS Fonts 4 section 4), its descriptors checked:
+// the last of each counts, and one that doesn't parse is ignored.
+struct FontFaceRule {
+    enum class Style { Normal, Italic, Oblique };
+    enum class Display { Auto, Block, Swap, Fallback, Optional };
+    std::u32string family;
+    // The url()s with a format tinybrowser reads, or none, as written.
+    std::vector<std::u32string> sources;
+    std::optional<std::pair<int, int>> weight;  // nullopt is auto
+    Style style = Style::Normal;                // auto is normal
+    Display display = Display::Auto;
+    bool operator==(const FontFaceRule&) const = default;
+};
+// Nullopt if it lacks a family or a source it can use, so isn't
+// considered.
+std::optional<FontFaceRule> parse_font_face(const std::vector<Declaration>& declarations);
+
 
 // Colour values, which presentational hints parse too.
 std::optional<Rgba> parse_color(const ComponentValue& value);

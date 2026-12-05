@@ -395,8 +395,13 @@ std::vector<CascadeDeclaration> prepare(const std::vector<Declaration>& declarat
 }
 
 StyleSheet make_style_sheet(std::u32string_view text, Origin origin) {
-    StyleSheet sheet{origin, {}};
-    for (const QualifiedRule& rule : parse_stylesheet(text)) {
+    StyleSheet sheet{origin, {}, {}, {}};
+    for (const Rule& rule : parse_stylesheet(text)) {
+        if (rule.at_keyword == U"font-face") {
+            if (auto face = parse_font_face(rule.declarations)) sheet.font_faces.push_back(std::move(*face));
+            continue;
+        }
+        if (!rule.at_keyword.empty()) continue;
         auto selectors = parse_selector_list(rule.prelude);
         if (!selectors) continue;
         sheet.rules.push_back({std::move(*selectors), prepare(rule.declarations)});

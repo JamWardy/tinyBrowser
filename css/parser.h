@@ -41,16 +41,19 @@ struct Declaration {
     bool important = false;
 };
 
-// A rule outside any at-rule, which a style sheet's style rules are:
-// its prelude is the selector, unparsed.
-struct QualifiedRule {
+// A rule: a qualified rule, which a style rule is, its prelude the
+// selector unparsed; or an at-rule, with its name, prelude and block's
+// contents. A style rule's nested rules are kept but not applied.
+struct Rule {
+    std::u32string at_keyword;  // lowercased; empty for a qualified rule
     std::vector<ComponentValue> prelude;
+    bool has_block = false;
     std::vector<Declaration> declarations;
+    std::vector<Rule> rules;
 };
 
-// The CSS Syntax spec's "parse a stylesheet", keeping its top-level
-// qualified rules. At-rules and nested rules are parsed and dropped.
-std::vector<QualifiedRule> parse_stylesheet(std::u32string_view text);
+// The CSS Syntax spec's "parse a stylesheet".
+std::vector<Rule> parse_stylesheet(std::u32string_view text);
 
 // "Parse a block's contents", for a style attribute, keeping its
 // declarations.

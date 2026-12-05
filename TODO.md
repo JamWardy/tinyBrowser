@@ -340,11 +340,11 @@ Described in `DESIGN.md`'s [The URL box](DESIGN.md#the-url-box):
 
 - [x] Design it in `DESIGN.md`, after reading CSS Fonts 4's
       `@font-face`
-- [ ] `@font-face`: `font-family`, `src` with `url()` and `format()`,
+- [x] `@font-face`: `font-family`, `src` with `url()` and `format()`,
       weight ranges and `font-display`
-- [ ] Fonts fetched, loaded with CoreText in the renderer, and passed
+- [x] Fonts fetched, loaded with CoreText in the renderer, and passed
       to the browser process to draw with
-- [ ] Try it by hand: the shop in Source Serif 4 and Fraunces
+- [x] Try it by hand: the shop in Source Serif 4 and Fraunces
 
 ## Stage 17: media queries and `:has()`
 

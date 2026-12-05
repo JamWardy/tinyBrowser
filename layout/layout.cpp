@@ -13,6 +13,7 @@
 #include <limits>
 #include <set>
 
+#include "fonts/font_faces.h"
 #include "forms/elements.h"
 #include "platform/platform.h"
 
@@ -25,9 +26,7 @@ using css::kLeft;
 using css::kRight;
 using css::kTop;
 
-paint::FontId font_of(const css::ComputedStyle& s) {
-    return platform::font_for(s.font_family, s.font_size, s.font_weight, s.italic);
-}
+paint::FontId font_of(const css::ComputedStyle& s) { return fonts::font_of(s); }
 
 double resolve(const css::LengthPercentage& v, double basis) {
     if (auto* px = std::get_if<css::Px>(&v)) return px->v;

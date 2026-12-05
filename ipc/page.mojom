@@ -5,7 +5,7 @@
 
 enum Mode [Cpp=net::Mode] { Navigate, SameOrigin, NoCors, Cors };
 enum Credentials [Cpp=net::Credentials] { Omit, SameOrigin, Include };
-enum Destination [Cpp=net::Destination] { Document, Style, Script, Fetch, Image };
+enum Destination [Cpp=net::Destination] { Document, Style, Script, Fetch, Image, Font };
 enum ResponseType [Cpp=net::ResponseType] { Basic, Cors, Opaque };
 enum BorderStyle [Cpp=css::BorderStyle] { None, Hidden, Solid, Dashed, Dotted, Double, Groove, Ridge, Inset, Outset };
 enum ControlKind [Cpp=paint::DrawControl::Kind] { Checkbox, Radio, SelectArrow, BrokenImage };
@@ -177,6 +177,13 @@ struct FontRequest [Cpp=platform::FontRequest] {
     double size;
     int32 weight;
     bool italic;
+    int32? web_font;
+};
+
+// A web font's bytes, sent once, before the first font made from them.
+struct WebFont {
+    int32 id;
+    string data;
 };
 
 struct Font {
@@ -224,7 +231,8 @@ interface Renderer {
 // Implemented in the browser; a renderer calls it.
 interface RendererHost {
     // A new document's frame frees the images the last one sent.
-    Frame(array<Command> list, array<Font> fonts, array<Image> images, double height, bool new_document);
+    Frame(array<Command> list, array<WebFont> web_fonts, array<Font> fonts, array<Image> images, double height,
+          bool new_document);
     SetTitle(string title);
     ScrollTo(double y);
     ScrollIntoView(double top, double bottom);

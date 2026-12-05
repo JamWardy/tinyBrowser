@@ -220,7 +220,7 @@ void paint_phase(const BlockBox& box, Point at, Phase phase, bool own_background
         if (box.broken_image_icon)
             list.push_back(DrawControl{DrawControl::Kind::BrokenImage, {at.x, at.y, box.width, box.height}, false,
                                        false, s.color});
-        if (box.marker)
+        if (box.marker && !platform::font_hidden(box.marker->font))
             list.push_back(DrawText{at.x + box.marker->x, at.y + box.marker->baseline, box.marker->text,
                                     box.marker->font, box.marker->colour});
     }
@@ -257,7 +257,10 @@ void paint_phase(const BlockBox& box, Point at, Phase phase, bool own_background
         }
         for (const auto& line : box.lines) {
             for (const auto& f : line.fragments) {
-                list.push_back(DrawText{at.x + f.x, at.y + line.baseline, f.text, f.font, f.run->style->color});
+                // A web font in its block period draws nothing yet.
+                css::Rgba colour = f.run->style->color;
+                if (platform::font_hidden(f.font)) colour.a = 0;
+                list.push_back(DrawText{at.x + f.x, at.y + line.baseline, f.text, f.font, colour});
                 paint_decorations(f, at.x + f.x, at.y + line.baseline, list);
             }
             for (const BlockBox* atomic : line.atomics)

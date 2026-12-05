@@ -20,6 +20,7 @@
 #include "css/cascade.h"
 #include "css/style_engine.h"
 #include "editing/editor.h"
+#include "fonts/font_faces.h"
 #include "forms/elements.h"
 #include "forms/submit.h"
 #include "forms/validation.h"
@@ -167,13 +168,17 @@ private:
 
     double height() const { return boxes_ ? layout::document_height(*boxes_) : 0; }
 
-    // The fonts and images a display list uses that the browser hasn't
-    // had.
-    void collect_resources(const paint::DisplayList& list, std::vector<ipc::Font>& fonts,
-                           std::vector<ipc::Image>& images) {
+    // The web fonts, fonts and images a display list uses that the
+    // browser hasn't had.
+    void collect_resources(const paint::DisplayList& list, std::vector<ipc::WebFont>& web_fonts,
+                           std::vector<ipc::Font>& fonts, std::vector<ipc::Image>& images) {
         for (const paint::Command& command : list) {
-            if (auto* text = std::get_if<paint::DrawText>(&command); text && sent_fonts_.insert(text->font).second)
-                fonts.push_back({text->font, platform::font_request(text->font)});
+            if (auto* text = std::get_if<paint::DrawText>(&command); text && sent_fonts_.insert(text->font).second) {
+                const platform::FontRequest& request = platform::font_request(text->font);
+                if (request.web_font && sent_web_fonts_.insert(*request.web_font).second)
+                    web_fonts.push_back({*request.web_font, font_faces_.data_of(*request.web_font)});
+                fonts.push_back({text->font, request});
+            }
             if (auto* draw = std::get_if<paint::DrawImage>(&command); draw && !sent_images_.count(draw->image))
                 if (const platform::DecodedImage* image = images::pixels(draw->image)) {
                     sent_images_.insert(draw->image);
@@ -187,10 +192,11 @@ private:
     // so they're sent again if they're still drawn.
     void send_display_list(bool new_document) {
         if (new_document) sent_images_.clear();
+        std::vector<ipc::WebFont> web_fonts;
         std::vector<ipc::Font> fonts;
         std::vector<ipc::Image> images;
-        collect_resources(display_list_, fonts, images);
-        host_.Frame(display_list_, fonts, images, height(), new_document);
+        collect_resources(display_list_, web_fonts, fonts, images);
+        host_.Frame(display_list_, web_fonts, fonts, images, height(), new_document);
         for (auto& send : after_frame_) send();
         after_frame_.clear();
     }
@@ -537,8 +543,38 @@ private:
     dom::Document* doc() const { return script_host_ ? script_host_->document : nullptr; }
 
     // Runs a task once the one running is done.
-    void later(std::function<void()> task) {
-        platform::schedule(0, std::move(task));
+    void later(std::function<void()> task) { platform::schedule(0, std::move(task)); }
+
+    // Web fonts are fetched in a task of their own, as CSS Fonts 4
+    // fetches them: CORS, for a font. One loaded or failing, or reaching
+    // a new period, lays the page out again.
+    void set_up_fonts() {
+        fonts::set_current(&font_faces_);
+        font_faces_.fetch = [this](std::vector<std::string> urls, std::function<void(std::optional<std::string>)> done) {
+            later([this, urls, done] {
+                if (!doc()) return;
+                for (const std::string& u : urls) {
+                    auto url = net::parse_url(util::utf8_decode(u));
+                    if (!url) continue;
+                    net::Request request;
+                    request.url = *url;
+                    request.origin = net::serialise_origin(doc()->url());
+                    request.destination = net::Destination::Font;
+                    request.mode = net::Mode::Cors;
+                    request.credentials = net::Credentials::SameOrigin;
+                    try {
+                        net::Response response = fetch(request);
+                        if (response.status >= 200 && response.status <= 299) return done(std::move(response.body));
+                    } catch (const net::NetworkError&) {
+                    }
+                }
+                done(std::nullopt);
+            });
+        };
+        font_faces_.changed = [this] {
+            boxes_.reset();
+            rendering_needed();
+        };
     }
 
     void load(const net::Url& url, std::u32string input) {
@@ -551,6 +587,8 @@ private:
         clicking_.clear();
         boxes_.reset();
         style_engine_.reset();
+        font_faces_ = fonts::FontFaces();
+        set_up_fonts();
         display_list_.clear();
         // The page before its document: it unlinks the nodes' wrappers.
         script_host_.reset();
@@ -749,6 +787,7 @@ private:
                 auto [cached, added] = inline_sheets_.try_emplace(text);
                 if (added) {
                     cached->second = css::make_style_sheet(text, css::Origin::Author);
+                    cached->second.base_url = document.url().serialise();
                 }
                 sheets.push_back(&cached->second);
             } else if (e->is_html(U"link") && has_token(e->attribute(U"rel").value_or(U""), U"stylesheet")) {
@@ -770,6 +809,7 @@ private:
                             std::string_view body = response.body;
                             if (body.starts_with("\xEF\xBB\xBF")) body.remove_prefix(3);
                             cached->second = css::make_style_sheet(util::utf8_decode(body), css::Origin::Author);
+                            cached->second->base_url = response.url.serialise();
                         }
                     } catch (const net::NetworkError&) {
                     }
@@ -819,7 +859,9 @@ private:
         if (!doc()) return;
         // Made here when a script needs style while the page is parsed.
         if (!style_engine_) style_engine_ = std::make_unique<css::StyleEngine>(*doc());
-        style_engine_->update(load_style_sheets(*doc()), width_, height_);
+        auto sheets = load_style_sheets(*doc());
+        font_faces_.update(sheets);
+        style_engine_->update(sheets, width_, height_);
         boxes_ = layout::build_box_tree(*doc(), styles(), style_engine_->pseudo_styles(), std::move(boxes_));
         if (boxes_) layout::layout_tree(*boxes_, width_, height_);
         load_lazy_images();
@@ -1171,6 +1213,8 @@ private:
     std::chrono::steady_clock::time_point last_activation_;
     int history_action_consumed_ = 0;
     std::set<paint::FontId> sent_fonts_;
+    std::set<int> sent_web_fonts_;
+    fonts::FontFaces font_faces_;
     std::set<paint::ImageId> sent_images_;
     // Scrolls wait to go after the next frame, as the browser clamps them
     // to the last frame's height.

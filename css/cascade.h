@@ -40,6 +40,10 @@ struct StyleRule {
 struct StyleSheet {
     Origin origin;
     std::vector<StyleRule> rules;
+    std::vector<FontFaceRule> font_faces;
+    // What its url()s are relative to: the sheet's own URL, or its
+    // document's for a style element. Set by whoever loads it.
+    std::string base_url;
 };
 
 StyleSheet make_style_sheet(std::u32string_view text, Origin origin);

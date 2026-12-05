@@ -25,16 +25,29 @@ struct FontMetrics {
 
 // A font found for a computed style: the first of its families macOS
 // has, in its size, weight and style. The same request gives the same
-// id.
-paint::FontId font_for(const std::vector<css::FontFamily>& families, double size, int weight, bool italic);
+// id. A hidden one is the same font under another id, for text drawn
+// invisible while a web font loads.
+paint::FontId font_for(const std::vector<css::FontFamily>& families, double size, int weight, bool italic,
+                       bool hidden = false);
+bool font_hidden(paint::FontId font);
+// Whether macOS has a family of this name.
+bool family_installed(std::u32string_view name);
+
+// A web font's bytes, read by CoreText (WOFF2, WOFF, TrueType or
+// OpenType): its id, or nullopt if CoreText can't read them.
+std::optional<int> add_web_font(std::string data);
+// A web font in a size, its weight axis, if it has one, set to weight.
+paint::FontId web_font_for(int web_font, double size, int weight);
 const FontMetrics& font_metrics(paint::FontId font);
 
-// What font_for was asked for a font, so another process can find it.
+// What font_for or web_font_for was asked for a font, so another process
+// can make it too.
 struct FontRequest {
     std::vector<css::FontFamily> families;
     double size;
     int weight;
     bool italic;
+    std::optional<int> web_font;
 };
 const FontRequest& font_request(paint::FontId font);
 double text_width(paint::FontId font, std::u32string_view text);
