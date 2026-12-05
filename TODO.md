@@ -200,7 +200,7 @@ As in `DESIGN.md`:
       module scripts, and `fetch()`'s `mode` and `credentials`
 - [x] `fetch()`'s header guards and filtered replies
 - [x] `localStorage` and `sessionStorage`
-- [ ] Try it by hand: the shop with its gateway, and a page fetching
+- [x] Try it by hand: the shop with its gateway, and a page fetching
       across origins with and without CORS
 
 ## Stage 9: bytecode
@@ -217,7 +217,7 @@ As in `DESIGN.md`:
 - [x] Generators, `async` functions and top-level `await` on suspended
       frames; the coroutine threads removed
 - [x] `--print-bytecode`
-- [ ] Try it by hand: stage 7's scripts and pages, the shop, and
+- [x] Try it by hand: stage 7's scripts and pages, the shop, and
       timings before and after
 
 ## Stage 10: processes
@@ -239,7 +239,7 @@ As in `DESIGN.md`:
       `platform/`
 - [x] The sandbox, `renderer/renderer.sb`
 - [x] The crash page, and Reload
-- [ ] Try it by hand: the shop with its gateway; a cross-site link and
+- [x] Try it by hand: the shop with its gateway; a cross-site link and
       back; a slow page with the window still live; killing the
       renderer; a renderer asking for another site's storage
 
@@ -253,6 +253,6 @@ As in `DESIGN.md`:
       `platform/window.mm`
 - [x] The URL shown, and typed URLs fixed up and navigated to, in
       `browser/browser.cpp`
-- [ ] Try it by hand: typing `localhost:8080`, `127.0.0.1:8765/two.html`,
+- [x] Try it by hand: typing `localhost:8080`, `127.0.0.1:8765/two.html`,
       a full URL and `red lamp`; ⌘L and Escape; the URL after a link,
       `pushState`, Back and a redirect
