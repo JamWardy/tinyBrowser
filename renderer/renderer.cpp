@@ -137,10 +137,23 @@ public:
 
     // ---- The window ----
 
+    // A frame comes for the size the window has once the resizes waiting
+    // are read, not one for each, as Blink resizes at its next frame.
     void Resize(double width, double height) override {
         if (width == width_ && height == height_) return;
         width_ = width;
         height_ = height;
+        if (resize_scheduled_) return;
+        resize_scheduled_ = true;
+        later([this] {
+            resize_scheduled_ = false;
+            send_frame(false);
+        });
+    }
+
+    void ReducedMotion(bool reduce) override {
+        if (reduce == reduced_motion_) return;
+        reduced_motion_ = reduce;
         send_frame(false);
     }
 
@@ -861,7 +874,7 @@ private:
         if (!style_engine_) style_engine_ = std::make_unique<css::StyleEngine>(*doc());
         auto sheets = load_style_sheets(*doc());
         font_faces_.update(sheets);
-        style_engine_->update(sheets, width_, height_);
+        style_engine_->update(sheets, css::MediaValues{width_, height_, reduced_motion_});
         boxes_ = layout::build_box_tree(*doc(), styles(), style_engine_->pseudo_styles(), std::move(boxes_));
         if (boxes_) layout::layout_tree(*boxes_, width_, height_);
         load_lazy_images();
@@ -1207,6 +1220,8 @@ private:
     paint::DisplayList display_list_;
     double width_ = 0, height_ = 0;
     double scroll_y_ = 0;  // the window's, as it last said
+    bool reduced_motion_ = false;
+    bool resize_scheduled_ = false;
     // User activations so far, and how many there had been when the page
     // last used its history-action activation (HTML 6.4.3).
     int activations_ = 0;

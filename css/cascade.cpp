@@ -200,8 +200,8 @@ Display blockified(Display d) {
 
 class Cascade {
 public:
-    Cascade(const std::vector<const StyleSheet*>& sheets, double root_font_size, double vw, double vh)
-        : sheets_(sheets), vw_(vw), vh_(vh), root_font_size_(root_font_size) {}
+    Cascade(const std::vector<const StyleSheet*>& sheets, double root_font_size, const MediaValues& media)
+        : sheets_(sheets), vw_(media.width), vh_(media.height), media_(media), root_font_size_(root_font_size) {}
 
     std::unique_ptr<ComputedStyle> compute(const dom::Element& element, const ComputedStyle& parent,
                                            std::u32string_view pseudo) {
@@ -317,6 +317,12 @@ private:
         int order = 0;
         auto add_rules = [&](const StyleSheet& sheet) {
             for (const StyleRule& rule : sheet.rules) {
+                bool applies = std::all_of(rule.media.begin(), rule.media.end(),
+                                           [&](const auto& m) { return matches(*m, media_); });
+                if (!applies) {
+                    order++;
+                    continue;
+                }
                 std::optional<Specificity> best;
                 for (const ComplexSelector& selector : rule.selectors)
                     if (matches(selector, element, sheet.origin == Origin::UserAgent, pseudo))
@@ -353,6 +359,7 @@ private:
 
     const std::vector<const StyleSheet*>& sheets_;
     double vw_, vh_;
+    MediaValues media_;
     double root_font_size_;
     // Declarations made for the element (its hints and style attribute),
     // kept until its style is done.
@@ -396,16 +403,30 @@ std::vector<CascadeDeclaration> prepare(const std::vector<Declaration>& declarat
 
 StyleSheet make_style_sheet(std::u32string_view text, Origin origin) {
     StyleSheet sheet{origin, {}, {}, {}};
-    for (const Rule& rule : parse_stylesheet(text)) {
-        if (rule.at_keyword == U"font-face") {
-            if (auto face = parse_font_face(rule.declarations)) sheet.font_faces.push_back(std::move(*face));
-            continue;
-        }
-        if (!rule.at_keyword.empty()) continue;
-        auto selectors = parse_selector_list(rule.prelude);
-        if (!selectors) continue;
-        sheet.rules.push_back({std::move(*selectors), prepare(rule.declarations)});
-    }
+    // Style rules, those in @media rules (nested ones too) with their
+    // conditions.
+    std::function<void(const std::vector<Rule>&, const std::vector<std::shared_ptr<const MediaQueryList>>&)> add =
+        [&](const std::vector<Rule>& rules, const std::vector<std::shared_ptr<const MediaQueryList>>& media) {
+            for (const Rule& rule : rules) {
+                if (rule.at_keyword == U"font-face") {
+                    if (media.empty())
+                        if (auto face = parse_font_face(rule.declarations)) sheet.font_faces.push_back(std::move(*face));
+                    continue;
+                }
+                if (rule.at_keyword == U"media") {
+                    if (!rule.has_block) continue;
+                    auto inner = media;
+                    inner.push_back(parse_media_query_list(rule.prelude));
+                    add(rule.rules, inner);
+                    continue;
+                }
+                if (!rule.at_keyword.empty()) continue;
+                auto selectors = parse_selector_list(rule.prelude);
+                if (!selectors) continue;
+                sheet.rules.push_back({std::move(*selectors), prepare(rule.declarations), media});
+            }
+        };
+    add(parse_stylesheet(text), {});
     return sheet;
 }
 
@@ -418,9 +439,9 @@ const StyleSheet& user_agent_style_sheet() {
 
 std::unique_ptr<ComputedStyle> compute_style(const dom::Element& element, const ComputedStyle& parent,
                                              const std::vector<const StyleSheet*>& author_sheets,
-                                             double root_font_size, double viewport_width, double viewport_height,
+                                             double root_font_size, const MediaValues& media,
                                              std::u32string_view pseudo) {
-    return Cascade(author_sheets, root_font_size, viewport_width, viewport_height).compute(element, parent, pseudo);
+    return Cascade(author_sheets, root_font_size, media).compute(element, parent, pseudo);
 }
 
 }  // namespace css

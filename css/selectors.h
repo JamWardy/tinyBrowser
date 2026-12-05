@@ -42,10 +42,13 @@ struct PseudoClass {
         Link, AnyLink, Checked, Disabled, Enabled, Not, Is, Where,
         Focus, FocusVisible, FocusWithin, PlaceholderShown, Required, Optional, ReadOnly, ReadWrite,
         Valid, Invalid, UserValid, UserInvalid, Modal,
+        // :has(), and the element its relative selectors are anchored at,
+        // which ends each of them.
+        Has, HasAnchor,
     };
     Kind kind;
     Nth nth;
-    // The argument of :not(), :is() and :where().
+    // The argument of :not(), :is(), :where() and :has().
     std::shared_ptr<SelectorList> list;
 };
 
@@ -93,6 +96,9 @@ Specificity specificity(const ComplexSelector& selector);
 struct MatchRecord {
     std::unordered_set<const dom::Node*> children_affected;
     std::unordered_set<const dom::Node*> affected_by_empty;
+    // The elements :has() was tested on, as Blink's AffectedBySubjectHas
+    // and AffectedByNonSubjectHas flags mark them.
+    std::unordered_set<const dom::Node*> affected_by_has;
 };
 void set_match_record(MatchRecord* record);
 

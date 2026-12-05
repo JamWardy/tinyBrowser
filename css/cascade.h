@@ -5,6 +5,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "css/media.h"
 #include "css/parser.h"
 #include "css/properties.h"
 #include "css/selectors.h"
@@ -35,6 +36,8 @@ std::vector<CascadeDeclaration> prepare(const std::vector<Declaration>& declarat
 struct StyleRule {
     SelectorList selectors;
     std::vector<CascadeDeclaration> declarations;
+    // The @media rules it's in, all of which must match.
+    std::vector<std::shared_ptr<const MediaQueryList>> media;
 };
 
 struct StyleSheet {
@@ -61,7 +64,7 @@ using StyleMap = std::unordered_map<const dom::Element*, std::unique_ptr<Compute
 // null if none applies.
 std::unique_ptr<ComputedStyle> compute_style(const dom::Element& element, const ComputedStyle& parent,
                                              const std::vector<const StyleSheet*>& author_sheets,
-                                             double root_font_size, double viewport_width, double viewport_height,
+                                             double root_font_size, const MediaValues& media,
                                              std::u32string_view pseudo = {});
 
 }  // namespace css

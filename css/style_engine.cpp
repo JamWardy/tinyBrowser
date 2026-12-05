@@ -45,7 +45,9 @@ void add_features(const CompoundSelector& compound, Features& f, std::vector<con
             f.attributes.insert(a->name);
         } else if (auto* p = std::get_if<PseudoClass>(&simple)) {
             if (is_state(p->kind)) f.pseudos.insert(p->kind);
-            if (p->list)
+            // What's in a :has() is about other elements (StyleEngine::
+            // scan_has).
+            if (p->list && p->kind != K::Has)
                 for (const ComplexSelector& s : *p->list) {
                     add_features(s.compounds[0], f, inner);
                     inner.push_back(&s);
@@ -111,9 +113,14 @@ void StyleEngine::collect_features(const std::vector<const StyleSheet*>& sheets)
     by_id_.clear();
     by_attribute_.clear();
     by_pseudo_.clear();
+    uses_has_ = has_before_sibling_ = false;
+    has_pseudos_.clear();
     auto add_sheet = [&](const StyleSheet& sheet) {
         for (const StyleRule& rule : sheet.rules)
-            for (const ComplexSelector& selector : rule.selectors) add_selector(selector);
+            for (const ComplexSelector& selector : rule.selectors) {
+                add_selector(selector);
+                scan_has(selector, false);
+            }
     };
     add_sheet(user_agent_style_sheet());
     for (const StyleSheet* sheet : sheets) add_sheet(*sheet);
@@ -181,6 +188,51 @@ void StyleEngine::add_selector(const ComplexSelector& selector) {
     }
 }
 
+// The :has()es in a selector: the states their arguments test are
+// polled, and whether one is followed by a sibling combinator noted.
+void StyleEngine::scan_has(const ComplexSelector& selector, bool inside) {
+    for (size_t i = 0; i < selector.compounds.size(); i++)
+        for (const SimpleSelector& simple : selector.compounds[i]) {
+            auto* p = std::get_if<PseudoClass>(&simple);
+            if (!p) continue;
+            if (inside && is_state(p->kind)) {
+                has_pseudos_.insert(p->kind);
+                by_pseudo_[p->kind];
+            }
+            if (p->kind == K::Has) {
+                uses_has_ = true;
+                if (i > 0 && (selector.combinators[i - 1] == C::NextSibling ||
+                              selector.combinators[i - 1] == C::SubsequentSibling))
+                    has_before_sibling_ = true;
+            }
+            if (p->list)
+                for (const ComplexSelector& s : *p->list) scan_has(s, inside || p->kind == K::Has);
+        }
+}
+
+// Something changed at node: each element :has() was tested on that it
+// could have reached (an ancestor, or an earlier sibling of one) is
+// restyled with its subtree, and its later siblings too if a :has() is
+// followed by a sibling combinator. Blink instead walks only the
+// ancestors and siblings its :has() invalidation sets name.
+void StyleEngine::has_changed(dom::Node& node) {
+    if (!uses_has_) return;
+    auto restyle = [&](dom::Element& e) {
+        e.set_needs_style_recalc(dom::StyleChange::Subtree);
+        if (has_before_sibling_ && e.parent()) {
+            bool after = false;
+            for (dom::Node* n : e.parent()->children()) {
+                if (dom::Element* s = n->as_element(); s && after) s->set_needs_style_recalc(dom::StyleChange::Subtree);
+                after = after || n == &e;
+            }
+        }
+    };
+    for (dom::Node* a = &node; a; a = a->parent()) {
+        for (dom::Node* s = a; s; s = s->previous_sibling())
+            if (dom::Element* e = s->as_element(); e && record_.affected_by_has.count(e)) restyle(*e);
+    }
+}
+
 void StyleEngine::invalidate(dom::Element& element, const InvalidationSet& set) {
     if (set.self) element.set_needs_style_recalc(dom::StyleChange::Local);
     if (set.whole_subtree) element.set_needs_style_recalc(dom::StyleChange::Subtree);
@@ -219,10 +271,17 @@ void StyleEngine::attribute_changed(dom::Element& element, const std::u32string&
         if (auto now = element.attribute(U"id")) lookup(by_id_, *now);
     }
     lookup(by_attribute_, name);
+    has_changed(element);
 }
 
 void StyleEngine::children_changed(dom::Node& parent) {
     parent.set_needs_reattach();
+    // A child gone or come may have been what a :has() found, at any of
+    // its siblings.
+    for (dom::Node* child : parent.children())
+        if (dom::Element* e = child->as_element(); e && record_.affected_by_has.count(e))
+            e->set_needs_style_recalc(dom::StyleChange::Subtree);
+    has_changed(parent);
     if (record_.affected_by_empty.count(&parent)) parent.set_needs_style_recalc(dom::StyleChange::Local);
     if (record_.children_affected.count(&parent))
         for (dom::Node* child : parent.children())
@@ -276,7 +335,10 @@ void StyleEngine::poll_states() {
         now[&e] = bits;
         if (auto it = states_.find(&e); it != states_.end() && it->second != bits)
             for (size_t i = 0; i < probes.size(); i++)
-                if ((it->second ^ bits) & (1u << i)) invalidate(e, by_pseudo_.at(probes[i].first));
+                if ((it->second ^ bits) & (1u << i)) {
+                    invalidate(e, by_pseudo_.at(probes[i].first));
+                    if (has_pseudos_.count(probes[i].first)) has_changed(e);
+                }
         for_each_child_element(e, visit);
     };
     if (dom::Element* root = document_.document_element()) visit(*root);
@@ -285,22 +347,24 @@ void StyleEngine::poll_states() {
 
 // ---- Recalc ----
 
-void StyleEngine::update(const std::vector<const StyleSheet*>& sheets, double viewport_width,
-                         double viewport_height) {
+void StyleEngine::update(const std::vector<const StyleSheet*>& sheets, const MediaValues& media) {
     dom::Element* root = document_.document_element();
     if (!root) return;
     if (!styled_ || sheets != sheets_) collect_features(sheets);
-    // New sheets: everything, as the rules that apply may give any element
-    // a new style. A new viewport restyles only what used its size, as
-    // Blink restyles what has viewport units.
-    bool viewport_changed = viewport_width != viewport_width_ || viewport_height != viewport_height_;
-    viewport_width_ = viewport_width;
-    viewport_height_ = viewport_height;
-    if (!styled_ || sheets != sheets_) {
+    // New sheets, or a media query's result changed: everything, as the
+    // rules that apply may give any element a new style. Otherwise a new
+    // viewport restyles only what used its size, as Blink restyles what
+    // has viewport units.
+    bool media_changed = !(media == media_);
+    bool sheets_changed = !styled_ || sheets != sheets_;
+    bool results_changed = (sheets_changed || media_changed) && media_results_changed(sheets, media);
+    if (sheets_changed || results_changed) {
         sheets_ = sheets;
+        media_ = media;
         states_.clear();
         root->set_needs_style_recalc(dom::StyleChange::Subtree);
-    } else if (viewport_changed) {
+    } else if (media_changed) {
+        media_ = media;
         for (const auto& [e, style] : styles_)
             if (style->has_viewport_units) const_cast<dom::Element*>(e)->set_needs_style_recalc(dom::StyleChange::Local);
     }
@@ -314,6 +378,24 @@ void StyleEngine::update(const std::vector<const StyleSheet*>& sheets, double vi
     update_backdrops();
 }
 
+// Whether any of the sheets' @media rules match differently now, each
+// list's last result kept.
+bool StyleEngine::media_results_changed(const std::vector<const StyleSheet*>& sheets, const MediaValues& media) {
+    bool changed = false;
+    std::unordered_map<const MediaQueryList*, bool> now;
+    for (const StyleSheet* sheet : sheets)
+        for (const StyleRule& rule : sheet->rules)
+            for (const auto& list : rule.media) {
+                if (now.count(list.get())) continue;
+                bool match = matches(*list, media);
+                now[list.get()] = match;
+                auto it = media_results_.find(list.get());
+                if (it == media_results_.end() || it->second != match) changed = true;
+            }
+    media_results_ = std::move(now);
+    return changed;
+}
+
 // Each top-layer element's ::backdrop, inheriting from it; there are
 // few, so they're styled at every update.
 void StyleEngine::update_backdrops() {
@@ -322,7 +404,7 @@ void StyleEngine::update_backdrops() {
         auto it = styles_.find(e);
         if (it == styles_.end()) continue;
         auto style = compute_style(*e, *it->second, sheets_, styles_.at(document_.document_element())->font_size,
-                                   viewport_width_, viewport_height_, U"backdrop");
+                                   media_, U"backdrop");
         auto old = pseudo_.backdrop.find(e);
         if (old != pseudo_.backdrop.end() && *old->second == *style) {
             next.emplace(e, std::move(old->second));
@@ -344,7 +426,7 @@ void StyleEngine::recalc(dom::Element& element, const ComputedStyle& parent, Pro
     if (needed) {
         const dom::Element* root = document_.document_element();
         double root_font_size = &element == root ? 16 : styles_.at(root)->font_size;
-        auto style = compute_style(element, parent, sheets_, root_font_size, viewport_width_, viewport_height_);
+        auto style = compute_style(element, parent, sheets_, root_font_size, media_);
         if (it == styles_.end()) {
             it = styles_.emplace(&element, std::move(style)).first;
             children = std::max(children, Propagate::Children);

@@ -108,6 +108,9 @@ public:
 
     // The window scrolled, by the user or as asked.
     virtual void scrolled(double y) = 0;
+    // macOS's accessibility display options changed, Reduce motion
+    // among them.
+    virtual void display_options_changed() = 0;
     virtual void back() = 0;
     virtual void reload() = 0;
     // Enter in the URL box: false if the text isn't a URL, even fixed up.
@@ -116,6 +119,8 @@ public:
 
 // Opens the window on page and runs until the user quits.
 void run(WindowClient& client);
+// Whether macOS's Reduce motion is on.
+bool prefers_reduced_motion();
 
 void set_title(const std::string& title);
 // What the URL box shows, unless it's being edited.

@@ -114,6 +114,10 @@ public:
         height_ = height;
         if (renderer_) renderer_->remote.Resize(width, height);
     }
+    void display_options_changed() override {
+        if (renderer_) renderer_->remote.ReducedMotion(platform::prefers_reduced_motion());
+    }
+
     double height() const override { return page_height_; }
     const paint::DisplayList& display_list() const override { return frame_; }
 
@@ -409,6 +413,7 @@ private:
         });
         ipc::bind(*renderer_->channel, *this);
         renderer_->remote.Resize(width_, height_);
+        renderer_->remote.ReducedMotion(platform::prefers_reduced_motion());
     }
 
     // A renderer's request must be from its own site. A navigation may

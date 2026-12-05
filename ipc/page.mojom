@@ -214,6 +214,8 @@ interface Renderer {
     CommitFailedNavigation(Url url, string message);
     TraverseSameDocument(Url url, int32 state_id);
     Resize(double width, double height);
+    // macOS's Reduce motion, for prefers-reduced-motion.
+    ReducedMotion(bool reduce);
     Scrolled(double y);
 
     MouseDown(double x, double y, int32 clicks, bool shift);

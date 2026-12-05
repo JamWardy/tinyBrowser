@@ -350,10 +350,10 @@ Described in `DESIGN.md`'s [The URL box](DESIGN.md#the-url-box):
 
 - [x] Design it in `DESIGN.md`, after reading Media Queries 5 and
       Selectors 4's `:has()`
-- [ ] `@media`: widths and `prefers-reduced-motion`, styled again when
+- [x] `@media`: widths and `prefers-reduced-motion`, styled again when
       the window is resized
-- [ ] `:has()`
-- [ ] Try it by hand: the shop at narrow and wide sizes, and checkout
+- [x] `:has()`
+- [x] Try it by hand: the shop at narrow and wide sizes, and checkout
       with and without its summary
 
 ## Stage 18: the pointer

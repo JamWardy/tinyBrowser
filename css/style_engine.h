@@ -37,7 +37,7 @@ public:
 
     // Brings every element's style up to date, marking the boxes of
     // those whose style changed for rebuilding.
-    void update(const std::vector<const StyleSheet*>& sheets, double viewport_width, double viewport_height);
+    void update(const std::vector<const StyleSheet*>& sheets, const MediaValues& media);
     const StyleMap& styles() const { return styles_; }
     const PseudoStyles& pseudo_styles() const { return pseudo_; }
 
@@ -54,21 +54,27 @@ private:
     void collect_features(const std::vector<const StyleSheet*>& sheets);
     void add_selector(const ComplexSelector& selector);
     void invalidate(dom::Element& element, const InvalidationSet& set);
+    void scan_has(const ComplexSelector& selector, bool inside);
+    void has_changed(dom::Node& node);
     void children_changed(dom::Node& parent);
     void poll_states();
     void recalc(dom::Element& element, const ComputedStyle& parent, Propagate propagate);
     void update_backdrops();
+    bool media_results_changed(const std::vector<const StyleSheet*>& sheets, const MediaValues& media);
 
     dom::Document& document_;
     StyleMap styles_;
     PseudoStyles pseudo_;
     bool styled_ = false;  // whether the first update has run
     std::vector<const StyleSheet*> sheets_;
-    double viewport_width_ = 0, viewport_height_ = 0;
+    MediaValues media_;
+    std::unordered_map<const MediaQueryList*, bool> media_results_;
 
     std::unordered_map<std::u32string, InvalidationSet> by_class_, by_id_, by_attribute_;
     std::map<PseudoClass::Kind, InvalidationSet> by_pseudo_;
     MatchRecord record_;
+    bool uses_has_ = false, has_before_sibling_ = false;
+    std::set<PseudoClass::Kind> has_pseudos_;
     // Each element's states of the pseudo-classes the sheets use, as
     // they were at the last update.
     std::unordered_map<const dom::Element*, uint32_t> states_;

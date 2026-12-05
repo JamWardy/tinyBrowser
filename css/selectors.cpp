@@ -140,6 +140,26 @@ public:
         return selector;
     }
 
+    // A relative selector: its leading combinator, a descendant one if
+    // none is written, joins it to the :has() element, the anchor, kept
+    // as its leftmost compound.
+    static std::optional<ComplexSelector> relative(const V& values) {
+        size_t i = 0;
+        while (i < values.size() && values[i].is_whitespace()) i++;
+        auto leading = ComplexSelector::Combinator::Descendant;
+        if (i < values.size() && values[i].token() && values[i].token()->is(T::Delim)) {
+            const Token* t = values[i].token();
+            if (t->is_delim('>')) leading = ComplexSelector::Combinator::Child, i++;
+            else if (t->is_delim('+')) leading = ComplexSelector::Combinator::NextSibling, i++;
+            else if (t->is_delim('~')) leading = ComplexSelector::Combinator::SubsequentSibling, i++;
+        }
+        auto selector = complex(V(values.begin() + i, values.end()), false);
+        if (!selector) return std::nullopt;
+        selector->compounds.push_back({PseudoClass{PseudoClass::Kind::HasAnchor, {}, nullptr}});
+        selector->combinators.push_back(leading);
+        return selector;
+    }
+
     static std::optional<SelectorList> list(const V& values, bool forgiving, bool nested = false) {
         SelectorList result;
         for (const V& part : split_commas(values)) {
@@ -156,6 +176,7 @@ private:
     explicit SelectorParser(const V& values) : v_(values) {}
 
     std::u32string pseudo_element_;
+    static inline bool in_has_ = false;
 
     bool done() const { return i_ >= v_.size(); }
     const Token* peek_token() const { return done() ? nullptr : v_[i_].token(); }
@@ -257,6 +278,25 @@ private:
         }
         const Function* f = v.function();
         if (!f) return std::nullopt;
+        if (iequals(f->name, U"has")) {
+            // Relative selectors, unforgiving, with no :has() or
+            // pseudo-element in them (Selectors 4 section 4.5).
+            if (in_has_) return std::nullopt;
+            in_has_ = true;
+            SelectorList list;
+            bool ok = true;
+            for (const V& part : split_commas(f->value)) {
+                auto r = relative(part);
+                if (!r) {
+                    ok = false;
+                    break;
+                }
+                list.push_back(std::move(*r));
+            }
+            in_has_ = false;
+            if (!ok || list.empty()) return std::nullopt;
+            return PseudoClass{K::Has, {}, std::make_shared<SelectorList>(std::move(list))};
+        }
         if (iequals(f->name, U"not") || iequals(f->name, U"is") || iequals(f->name, U"where")) {
             bool is_not = iequals(f->name, U"not");
             auto list = SelectorParser::list(f->value, !is_not, true);
@@ -400,6 +440,54 @@ bool matches_any(const SelectorList& list, const dom::Element& e) {
     return std::any_of(list.begin(), list.end(), [&](const ComplexSelector& s) { return matches(s, e, true); });
 }
 
+bool matches_from(const ComplexSelector& s, size_t i, const dom::Element& e);
+
+// The :has() element its relative selectors are being matched against.
+const dom::Element* g_anchor = nullptr;
+
+void each_descendant(const dom::Element& e, const std::function<bool(const dom::Element&)>& f, bool& found) {
+    for (const dom::Node* child : e.children()) {
+        if (found) return;
+        if (const dom::Element* c = child->as_element()) {
+            if (f(*c)) found = true;
+            else each_descendant(*c, f, found);
+        }
+    }
+}
+
+// Whether any relative selector matches an element its leading
+// combinator reaches: a descendant, or a later sibling or a descendant
+// of one.
+bool matches_has(const SelectorList& list, const dom::Element& e) {
+    if (record) record->affected_by_has.insert(&e);
+    const dom::Element* saved = g_anchor;
+    g_anchor = &e;
+    bool found = false;
+    for (const ComplexSelector& s : list) {
+        auto test = [&](const dom::Element& x) { return matches_from(s, 0, x); };
+        auto leading = s.combinators.back();
+        if (leading == ComplexSelector::Combinator::Descendant || leading == ComplexSelector::Combinator::Child) {
+            each_descendant(e, test, found);
+        } else if (e.parent()) {
+            bool after = false;
+            for (const dom::Node* n : e.parent()->children()) {
+                if (found) break;
+                if (n == &e) {
+                    after = true;
+                    continue;
+                }
+                const dom::Element* sibling = n->as_element();
+                if (!after || !sibling) continue;
+                if (test(*sibling)) found = true;
+                else each_descendant(*sibling, test, found);
+            }
+        }
+        if (found) break;
+    }
+    g_anchor = saved;
+    return found;
+}
+
 bool matches_simple(const SimpleSelector& simple, const dom::Element& e) {
     if (auto* type = std::get_if<TypeSelector>(&simple))
         return type->name == U"*" || lowered(e.local_name()) == type->name;
@@ -471,6 +559,8 @@ bool matches_simple(const SimpleSelector& simple, const dom::Element& e) {
         return d && d->is_modal;
     }
     case K::Not: return !matches_any(*p.list, e);
+    case K::Has: return matches_has(*p.list, e);
+    case K::HasAnchor: return &e == g_anchor;
     case K::Is:
     case K::Where: return matches_any(*p.list, e);
     }
@@ -550,8 +640,8 @@ Specificity specificity(const ComplexSelector& selector) {
                 if (type->name != U"*") s.c++;
             } else if (auto* pseudo = std::get_if<PseudoClass>(&simple)) {
                 using K = PseudoClass::Kind;
-                if (pseudo->kind == K::Where) continue;
-                if (pseudo->kind == K::Not || pseudo->kind == K::Is) {
+                if (pseudo->kind == K::Where || pseudo->kind == K::HasAnchor) continue;
+                if (pseudo->kind == K::Not || pseudo->kind == K::Is || pseudo->kind == K::Has) {
                     Specificity inner = max_specificity(*pseudo->list);
                     s.a += inner.a;
                     s.b += inner.b;

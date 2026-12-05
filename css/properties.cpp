@@ -589,8 +589,12 @@ double to_px(const Length& l, double font_size, const ComputeContext& context) {
     // measured: half an em each.
     case Unit::Ex:
     case Unit::Ch: return l.value * font_size / 2;
-    case Unit::Vw: return l.value * context.viewport_width / 100;
-    case Unit::Vh: return l.value * context.viewport_height / 100;
+    case Unit::Vw:
+        if (context.used_viewport) *context.used_viewport = true;
+        return l.value * context.viewport_width / 100;
+    case Unit::Vh:
+        if (context.used_viewport) *context.used_viewport = true;
+        return l.value * context.viewport_height / 100;
     }
     return 0;
 }

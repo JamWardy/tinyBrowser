@@ -307,6 +307,11 @@ bool prefers_reduced_motion() { return NSWorkspace.sharedWorkspace.accessibility
 void run(WindowClient& client) {
     g_client = &client;
     @autoreleasepool {
+        [NSWorkspace.sharedWorkspace.notificationCenter
+            addObserverForName:NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification
+                        object:nil
+                         queue:NSOperationQueue.mainQueue
+                    usingBlock:^(NSNotification*) { g_client->display_options_changed(); }];
         NSApplication* app = [NSApplication sharedApplication];
         [app setActivationPolicy:NSApplicationActivationPolicyRegular];
         AppDelegate* delegate = [AppDelegate new];
