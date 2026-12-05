@@ -164,7 +164,7 @@ private:
 
     const css::StyleMap& styles() const { return style_engine_->styles(); }
 
-    double height() const { return boxes_ ? boxes_->y + boxes_->height + boxes_->margin[css::kBottom] : 0; }
+    double height() const { return boxes_ ? layout::document_height(*boxes_) : 0; }
 
     // The fonts and images a display list uses that the browser hasn't
     // had.
@@ -217,7 +217,7 @@ public:
         bubble_.reset();
         shift_ = shift;
         clicks_ = clicks;
-        dom::Element* hit = element_of(layout::node_at(*boxes_, x, y));
+        dom::Element* hit = element_of(layout::node_at(*boxes_, x, y, scroll_y_, height_));
         down_target_ = outside_shadow(hit);
         if (down_target_ && !fire_mouse(u"mousedown", *down_target_, x, y, clicks, 1)) {
             end_task();
@@ -260,7 +260,7 @@ public:
         dom::Element* down = down_target_;
         down_target_ = nullptr;
         if (!boxes_) return;
-        dom::Element* up = outside_shadow(element_of(layout::node_at(*boxes_, x, y)));
+        dom::Element* up = outside_shadow(element_of(layout::node_at(*boxes_, x, y, scroll_y_, height_)));
         if (!up) return;
         fire_mouse(u"mouseup", *up, x, y, clicks_, 0);
         if (down && down->is_connected() && up->is_connected())
@@ -281,7 +281,7 @@ public:
     // an end.
     void Wheel(double x, double y, double dy, std::function<void(bool)> reply) override {
         if (!boxes_ || popup_) return reply(false);
-        for (dom::Element* e = element_of(layout::node_at(*boxes_, x, y)); e; e = flat_parent(*e)) {
+        for (dom::Element* e = element_of(layout::node_at(*boxes_, x, y, scroll_y_, height_)); e; e = flat_parent(*e)) {
             auto* textarea = dynamic_cast<forms::TextAreaElement*>(e);
             if (!textarea) continue;
             double before = textarea->scroll_y;

@@ -71,7 +71,13 @@ struct Atomic {
     BlockBox* box;
 };
 
-using InlineItem = std::variant<TextRun, LineBreak, InlineStart, InlineEnd, Atomic>;
+// An absolutely positioned box among inline content, taking no room:
+// where it is decides its static position.
+struct OutOfFlow {
+    BlockBox* box;
+};
+
+using InlineItem = std::variant<TextRun, LineBreak, InlineStart, InlineEnd, Atomic, OutOfFlow>;
 
 struct TextFragment {
     double x, width;
@@ -138,6 +144,17 @@ struct BlockBox {
     std::vector<Line> lines;
     std::vector<InlinePiece> inline_pieces;  // on its lines
     std::optional<Marker> marker;
+    // Absolutely positioned: where its margin box's top left would have
+    // been in flow, relative to its parent box, which its laying out sets
+    // (CSS Positioned Layout 3 section 3.5.3).
+    double static_x = 0, static_y = 0;
+    // Relatively positioned: how far it's moved from where layout put it,
+    // which paint and hit testing add to its position.
+    double offset_x = 0, offset_y = 0;
+    // Sticky against the viewport: what the window needs to place it as
+    // the page scrolls (paint/display_list.h).
+    std::optional<paint::Sticky> sticky;
+
     // A first baseline, from the border box's top, where it isn't its
     // first child's: a grid's first row's, or a table's first row's
     // rather than its caption's.
@@ -191,6 +208,11 @@ struct BlockBox {
     }
 
     bool is_anonymous() const { return element == nullptr; }
+    // Absolutely or fixed positioned: out of the flow, laid out against
+    // its containing block after it.
+    bool is_out_of_flow() const {
+        return style->position == css::Position::Absolute || style->position == css::Position::Fixed;
+    }
     double content_width() const {
         return width - border[css::kLeft] - padding[css::kLeft] - border[css::kRight] - padding[css::kRight];
     }
@@ -203,8 +225,8 @@ struct BlockBox {
 std::unique_ptr<BlockBox> build_box_tree(dom::Document& document, const css::StyleMap& styles,
                                          std::unique_ptr<BlockBox> old);
 
-// Its border box on the page: its position added to its parents', as if
-// the page weren't scrolled.
+// Its border box on the page: its position added to its parents', with
+// relative offsets, as if the page weren't scrolled.
 paint::Rect page_rect(const BlockBox& box);
 
 }  // namespace layout

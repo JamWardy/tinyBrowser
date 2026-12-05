@@ -10,6 +10,7 @@
 #include <cmath>
 #include <functional>
 #include <initializer_list>
+#include <limits>
 #include <unordered_map>
 
 namespace css {
@@ -66,6 +67,11 @@ std::optional<Length> length_from(const Token& t) {
     if (unit == U"ch") return Length{n, Unit::Ch};
     if (unit == U"vw") return Length{n, Unit::Vw};
     if (unit == U"vh") return Length{n, Unit::Vh};
+    // The small, large and dynamic viewport units are all one here: the
+    // window has no toolbars that come and go (CSS Values 4 section
+    // 6.1.2).
+    if (unit == U"svw" || unit == U"lvw" || unit == U"dvw") return Length{n, Unit::Vw};
+    if (unit == U"svh" || unit == U"lvh" || unit == U"dvh") return Length{n, Unit::Vh};
     // Absolute units, at CSS's 96 pixels to the inch.
     if (unit == U"in") return Length{n * 96, Unit::Px};
     if (unit == U"pt") return Length{n * 96 / 72, Unit::Px};
@@ -76,12 +82,243 @@ std::optional<Length> length_from(const Token& t) {
     return std::nullopt;
 }
 
-std::optional<Specified> length_percentage(Cursor& c, bool negative = false) {
+// ---- Math functions (CSS Values 4 section 10) ------------------------
+
+// What a percentage in one stands for: the length it resolves against, a
+// number (as opacity's does), or nothing, where it isn't allowed.
+enum class PercentAs { Length, Number, None };
+
+// A calculation's type (section 10.9), for the types tinybrowser has: the
+// power of length in it, 0 for a number and 1 for a length.
+struct MathType {
+    int length = 0;
+    bool percent = false;
+};
+
+bool is_math_function(const ComponentValue& v) {
+    const Function* f = v.function();
+    if (!f) return false;
+    std::u32string name = lowered(f->name);
+    return name == U"calc" || name == U"min" || name == U"max" || name == U"clamp";
+}
+
+class MathParser {
+public:
+    explicit MathParser(PercentAs percent_as) : percent_as_(percent_as) {}
+
+    std::optional<std::pair<MathNode, MathType>> function(const Function& f, int depth = 0) {
+        // Section 10.8's limit on nesting.
+        if (depth > 32) return std::nullopt;
+        std::u32string name = lowered(f.name);
+        std::vector<V> args(1);
+        for (const auto& v : f.value) {
+            if (v.is(T::Comma)) args.emplace_back();
+            else args.back().push_back(v);
+        }
+        if (args.size() > 32) return std::nullopt;
+        if (name == U"calc") {
+            if (args.size() != 1) return std::nullopt;
+            return sum(args[0], depth);
+        }
+        if (name == U"min" || name == U"max") {
+            MathNode n{name == U"min" ? MathNode::Op::Min : MathNode::Op::Max};
+            MathType type;
+            for (size_t i = 0; i < args.size(); i++) {
+                auto r = sum(args[i], depth);
+                if (!r || (i && r->second.length != type.length)) return std::nullopt;
+                type.length = r->second.length;
+                type.percent |= r->second.percent;
+                n.args.push_back(std::move(r->first));
+            }
+            return std::pair{n, type};
+        }
+        // clamp(MIN, VAL, MAX) is max(MIN, min(VAL, MAX)), either bound
+        // perhaps none (section 10.2).
+        if (args.size() != 3) return std::nullopt;
+        std::optional<std::pair<MathNode, MathType>> parts[3];
+        for (int i = 0; i < 3; i++) {
+            Cursor c(args[i]);
+            if (i != 1 && c.peek() && c.peek()->token() && c.peek()->token()->is_ident(U"none")) {
+                c.next();
+                if (!c.at_end()) return std::nullopt;
+                continue;
+            }
+            parts[i] = sum(args[i], depth);
+            if (!parts[i]) return std::nullopt;
+        }
+        if (!parts[1]) return std::nullopt;
+        MathType type = parts[1]->second;
+        for (int i : {0, 2})
+            if (parts[i]) {
+                if (parts[i]->second.length != type.length) return std::nullopt;
+                type.percent |= parts[i]->second.percent;
+            }
+        MathNode n = std::move(parts[1]->first);
+        if (parts[2]) n = MathNode{MathNode::Op::Min, 0, Unit::Px, {std::move(n), std::move(parts[2]->first)}};
+        if (parts[0]) n = MathNode{MathNode::Op::Max, 0, Unit::Px, {std::move(parts[0]->first), std::move(n)}};
+        return std::pair{n, type};
+    }
+
+private:
+    struct Item {
+        const ComponentValue* v;
+        bool space_before, space_after;
+    };
+
+    std::optional<std::pair<MathNode, MathType>> sum(const V& values, int depth) {
+        std::vector<Item> items;
+        bool space = false;
+        for (const auto& v : values) {
+            if (v.is_whitespace()) {
+                space = true;
+                if (!items.empty()) items.back().space_after = true;
+                continue;
+            }
+            items.push_back({&v, space, false});
+            space = false;
+        }
+        if (items.empty()) return std::nullopt;
+        size_t i = 0;
+        auto first = product(items, i, depth);
+        if (!first) return std::nullopt;
+        std::vector<MathNode> terms{std::move(first->first)};
+        MathType type = first->second;
+        while (i < items.size()) {
+            const Token* t = items[i].v->token();
+            // + and - need whitespace on both sides (section 10.8).
+            bool plus = t && t->is_delim('+'), minus = t && t->is_delim('-');
+            if (!(plus || minus) || !items[i].space_before || !items[i].space_after) return std::nullopt;
+            i++;
+            auto next = product(items, i, depth);
+            if (!next || next->second.length != type.length) return std::nullopt;
+            type.percent |= next->second.percent;
+            if (minus) next->first = MathNode{MathNode::Op::Product, 0, Unit::Px, {std::move(next->first), MathNode{MathNode::Op::Number, -1}}};
+            terms.push_back(std::move(next->first));
+        }
+        if (terms.size() == 1) return std::pair{std::move(terms[0]), type};
+        return std::pair{MathNode{MathNode::Op::Sum, 0, Unit::Px, std::move(terms)}, type};
+    }
+
+    std::optional<std::pair<MathNode, MathType>> product(const std::vector<Item>& items, size_t& i, int depth) {
+        if (i >= items.size()) return std::nullopt;
+        auto first = value(*items[i++].v, depth);
+        if (!first) return std::nullopt;
+        std::vector<MathNode> factors{std::move(first->first)};
+        MathType type = first->second;
+        while (i < items.size()) {
+            const Token* t = items[i].v->token();
+            bool times = t && t->is_delim('*'), divide = t && t->is_delim('/');
+            if (!times && !divide) break;
+            i++;
+            if (i >= items.size()) return std::nullopt;
+            auto next = value(*items[i++].v, depth);
+            if (!next) return std::nullopt;
+            type.length += divide ? -next->second.length : next->second.length;
+            type.percent |= next->second.percent;
+            if (divide) next->first = MathNode{MathNode::Op::Invert, 0, Unit::Px, {std::move(next->first)}};
+            factors.push_back(std::move(next->first));
+        }
+        if (factors.size() == 1) return std::pair{std::move(factors[0]), type};
+        return std::pair{MathNode{MathNode::Op::Product, 0, Unit::Px, std::move(factors)}, type};
+    }
+
+    std::optional<std::pair<MathNode, MathType>> value(const ComponentValue& v, int depth) {
+        if (const Function* f = v.function()) {
+            if (!is_math_function(v)) return std::nullopt;
+            return function(*f, depth + 1);
+        }
+        if (const SimpleBlock* b = v.block()) {
+            if (b->open != T::LeftParen || depth + 1 > 32) return std::nullopt;
+            return sum(b->value, depth + 1);
+        }
+        const Token* t = v.token();
+        if (!t) return std::nullopt;
+        if (t->is(T::Number)) return std::pair{MathNode{MathNode::Op::Number, t->number}, MathType{}};
+        if (t->is(T::Percentage)) {
+            if (percent_as_ == PercentAs::None) return std::nullopt;
+            if (percent_as_ == PercentAs::Number)
+                return std::pair{MathNode{MathNode::Op::Number, t->number / 100}, MathType{}};
+            return std::pair{MathNode{MathNode::Op::Percentage, t->number}, MathType{1, true}};
+        }
+        if (t->is(T::Dimension)) {
+            auto length = length_from(*t);
+            if (!length) return std::nullopt;
+            return std::pair{MathNode{MathNode::Op::Length, length->value, length->unit}, MathType{1, false}};
+        }
+        if (t->is(T::Ident)) {
+            std::u32string k = lowered(t->value);
+            double inf = std::numeric_limits<double>::infinity();
+            double n = k == U"e" ? M_E : k == U"pi" ? M_PI : k == U"infinity" ? inf : k == U"-infinity" ? -inf
+                     : k == U"nan" ? std::numeric_limits<double>::quiet_NaN() : 0;
+            if (n == 0) return std::nullopt;
+            return std::pair{MathNode{MathNode::Op::Number, n}, MathType{}};
+        }
+        return std::nullopt;
+    }
+
+    PercentAs percent_as_;
+};
+
+// Evaluates a calculation, its lengths and percentages given by the
+// functions.
+template <typename Leaf>
+double evaluate(const MathNode& n, const Leaf& leaf) {
+    using Op = MathNode::Op;
+    switch (n.op) {
+    case Op::Number: return n.value;
+    case Op::Length:
+    case Op::Percentage: return leaf(n);
+    case Op::Sum: {
+        double v = 0;
+        for (const auto& a : n.args) v += evaluate(a, leaf);
+        return v;
+    }
+    case Op::Product: {
+        double v = 1;
+        for (const auto& a : n.args) v *= evaluate(a, leaf);
+        return v;
+    }
+    case Op::Invert: return 1 / evaluate(n.args[0], leaf);
+    case Op::Min:
+    case Op::Max: {
+        double v = evaluate(n.args[0], leaf);
+        for (size_t i = 1; i < n.args.size(); i++) {
+            double a = evaluate(n.args[i], leaf);
+            v = n.op == Op::Min ? std::min(v, a) : std::max(v, a);
+        }
+        return v;
+    }
+    }
+    return 0;
+}
+
+bool has_lengths(const MathNode& n) {
+    if (n.op == MathNode::Op::Length || n.op == MathNode::Op::Percentage) return true;
+    return std::any_of(n.args.begin(), n.args.end(), has_lengths);
+}
+
+// A top-level result, as section 10.12 censors it: NaN is 0, and
+// infinities the largest length Blink keeps (a LayoutUnit's).
+double censor(double v, bool non_negative) {
+    constexpr double kLargest = 33554431;
+    if (std::isnan(v)) v = 0;
+    v = std::clamp(v, -kLargest, kLargest);
+    return non_negative ? std::max(0.0, v) : v;
+}
+
+std::optional<Specified> length_percentage(Cursor& c, bool negative = false, bool percent = true) {
     const ComponentValue* v = c.peek();
+    if (v && is_math_function(*v)) {
+        auto r = MathParser(percent ? PercentAs::Length : PercentAs::None).function(*v->function());
+        if (!r || r->second.length != 1) return std::nullopt;
+        c.next();
+        return Math{std::make_shared<MathNode>(std::move(r->first)), r->second.percent, !negative};
+    }
     if (!v || !v->token()) return std::nullopt;
     const Token& t = *v->token();
     if (!negative && t.number < 0) return std::nullopt;
     if (t.is(T::Percentage)) {
+        if (!percent) return std::nullopt;
         c.next();
         return Percentage{t.number};
     }
@@ -92,10 +329,31 @@ std::optional<Specified> length_percentage(Cursor& c, bool negative = false) {
     return std::nullopt;
 }
 
-std::optional<double> number(Cursor& c, bool negative = false) {
+// A number, or a math function giving one. One with lengths in it
+// (calc(1em / 1px)) isn't taken, as its value needs the element.
+std::optional<double> number(Cursor& c, bool negative = false, PercentAs percent = PercentAs::None) {
     const ComponentValue* v = c.peek();
+    if (v && is_math_function(*v)) {
+        auto r = MathParser(percent).function(*v->function());
+        if (!r || r->second.length != 0 || has_lengths(r->first)) return std::nullopt;
+        c.next();
+        return censor(evaluate(r->first, [](const MathNode&) { return 0.0; }), !negative);
+    }
     if (!v || !v->is(T::Number)) return std::nullopt;
     if (!negative && v->token()->number < 0) return std::nullopt;
+    c.next();
+    return v->token()->number;
+}
+
+// An integer, or a math function giving a number, rounded (section 10.9).
+std::optional<double> integer(Cursor& c) {
+    const ComponentValue* v = c.peek();
+    if (v && is_math_function(*v)) {
+        auto n = number(c, true);
+        if (n) return std::round(*n);
+        return std::nullopt;
+    }
+    if (!v || !v->is(T::Number) || !v->token()->integer) return std::nullopt;
     c.next();
     return v->token()->number;
 }
@@ -337,15 +595,119 @@ double to_px(const Length& l, double font_size, const ComputeContext& context) {
     return 0;
 }
 
+double calc_value(const CalcNode& n, double basis) {
+    using Op = CalcNode::Op;
+    switch (n.op) {
+    case Op::Value: return n.px + n.percent * basis / 100;
+    case Op::Sum: {
+        double v = 0;
+        for (const auto& a : n.args) v += calc_value(a, basis);
+        return v;
+    }
+    case Op::Product: {
+        double v = 1;
+        for (const auto& a : n.args) v *= calc_value(a, basis);
+        return v;
+    }
+    case Op::Invert: return 1 / calc_value(n.args[0], basis);
+    case Op::Min:
+    case Op::Max: {
+        double v = calc_value(n.args[0], basis);
+        for (size_t i = 1; i < n.args.size(); i++) {
+            double a = calc_value(n.args[i], basis);
+            v = n.op == Op::Min ? std::min(v, a) : std::max(v, a);
+        }
+        return v;
+    }
+    }
+    return 0;
+}
+
+bool is_constant(const CalcNode& n) { return n.op == CalcNode::Op::Value && n.percent == 0; }
+
+// The tree with what's known worked out (section 10.10.1): subtrees
+// without percentages to one value, sums of values merged, and values
+// scaled by constants.
+CalcNode simplify(CalcNode n) {
+    using Op = CalcNode::Op;
+    if (n.op == Op::Value) return n;
+    for (auto& a : n.args) a = simplify(std::move(a));
+    if (std::all_of(n.args.begin(), n.args.end(), is_constant)) return CalcNode{Op::Value, calc_value(n, 0)};
+    if (n.op == Op::Sum && std::all_of(n.args.begin(), n.args.end(), [](const CalcNode& a) { return a.op == Op::Value; })) {
+        CalcNode v{Op::Value};
+        for (const auto& a : n.args) {
+            v.px += a.px;
+            v.percent += a.percent;
+        }
+        return v;
+    }
+    if (n.op == Op::Product && n.args.size() == 2) {
+        for (int i = 0; i < 2; i++)
+            if (is_constant(n.args[i]) && n.args[1 - i].op == Op::Value) {
+                CalcNode v = n.args[1 - i];
+                v.px *= n.args[i].px;
+                v.percent *= n.args[i].px;
+                return v;
+            }
+    }
+    return n;
+}
+
+CalcNode to_calc(const MathNode& n, double font_size, const ComputeContext& c) {
+    using M = MathNode::Op;
+    using Op = CalcNode::Op;
+    switch (n.op) {
+    case M::Number: return CalcNode{Op::Value, n.value};
+    case M::Length: return CalcNode{Op::Value, to_px(Length{n.value, n.unit}, font_size, c)};
+    case M::Percentage: return CalcNode{Op::Value, 0, n.value};
+    default: break;
+    }
+    CalcNode out{n.op == M::Sum ? Op::Sum : n.op == M::Product ? Op::Product : n.op == M::Invert ? Op::Invert
+                 : n.op == M::Min ? Op::Min : Op::Max};
+    for (const auto& a : n.args) out.args.push_back(to_calc(a, font_size, c));
+    return out;
+}
+
+// A math function's computed value: pixels, unless it has a percentage
+// that isn't resolved yet (none is given to resolve it against).
+std::variant<Px, Calc> computed_math(const Math& m, double font_size, const ComputeContext& c,
+                                     std::optional<double> basis = std::nullopt) {
+    if (!m.has_percent || basis) {
+        double v = evaluate(*m.node, [&](const MathNode& leaf) {
+            if (leaf.op == MathNode::Op::Percentage) return leaf.value * *basis / 100;
+            return to_px(Length{leaf.value, leaf.unit}, font_size, c);
+        });
+        return Px{censor(v, m.non_negative)};
+    }
+    CalcNode n = simplify(to_calc(*m.node, font_size, c));
+    if (is_constant(n)) return Px{censor(n.px, m.non_negative)};
+    return Calc{std::make_shared<const CalcNode>(std::move(n)), m.non_negative};
+}
+
+// A length with no percentage, as pixels.
+double length_px(const Specified& v, double font_size, const ComputeContext& c) {
+    if (auto* m = std::get_if<Math>(&v)) return std::get<Px>(computed_math(*m, font_size, c)).v;
+    return to_px(std::get<Length>(v), font_size, c);
+}
+
 LengthPercentage to_lp(const Specified& v, const ComputedStyle& s, const ComputeContext& c) {
     if (auto* p = std::get_if<Percentage>(&v)) return Percent{p->value};
+    if (auto* m = std::get_if<Math>(&v)) {
+        auto r = computed_math(*m, s.font_size, c);
+        if (auto* px = std::get_if<Px>(&r)) return *px;
+        return std::get<Calc>(r);
+    }
     return Px{to_px(std::get<Length>(v), s.font_size, c)};
 }
 
 LengthPercentageAuto to_lpa(const Specified& v, const ComputedStyle& s, const ComputeContext& c) {
-    if (std::holds_alternative<Keyword>(v)) return Auto{};
-    if (auto* p = std::get_if<Percentage>(&v)) return Percent{p->value};
-    return Px{to_px(std::get<Length>(v), s.font_size, c)};
+    if (auto* k = std::get_if<Keyword>(&v)) {
+        if (k->name == U"min-content") return MinContent{};
+        if (k->name == U"max-content") return MaxContent{};
+        if (k->name == U"fit-content") return FitContent{};
+        return Auto{};
+    }
+    return std::visit([](auto x) -> LengthPercentageAuto { return x; }, to_lp(v, s, c));
 }
 
 Rgba to_colour(const Specified& v, const ComputedStyle& s) {
@@ -399,20 +761,25 @@ Alignment alignment_of(const std::u32string& k) {
 
 // Grid track sizes' lengths, computed for an element.
 LengthResolver resolver_for(const ComputedStyle& s, const ComputeContext& c) {
-    return [&s, &c](const Token& t) -> std::optional<LengthPercentage> {
-        if (t.is(T::Percentage)) return Percent{t.number};
-        if (auto length = length_from(t)) return Px{to_px(*length, s.font_size, c)};
-        return std::nullopt;
+    return [&s, &c](const ComponentValue& v) -> std::optional<LengthPercentage> {
+        V one{v};
+        Cursor cursor(one);
+        auto value = length_percentage(cursor);
+        if (!value) return std::nullopt;
+        return to_lp(*value, s, c);
     };
 }
 
 // The same, for checking a value's grammar when it's read, before
 // there's an element to compute for.
 LengthResolver resolver_for_checking() {
-    return [](const Token& t) -> std::optional<LengthPercentage> {
-        if (t.is(T::Percentage)) return Percent{t.number};
-        if (length_from(t)) return Px{0};
-        return std::nullopt;
+    return [](const ComponentValue& v) -> std::optional<LengthPercentage> {
+        V one{v};
+        Cursor cursor(one);
+        auto value = length_percentage(cursor);
+        if (!value) return std::nullopt;
+        if (std::holds_alternative<Percentage>(*value)) return Percent{0};
+        return Px{0};
     };
 }
 
@@ -451,6 +818,8 @@ std::vector<Property> build_table() {
                              if (k->name == name) s.font_size = 16 * factor;
                      } else if (auto* p = std::get_if<Percentage>(&v)) {
                          s.font_size = parent * p->value / 100;
+                     } else if (auto* m = std::get_if<Math>(&v)) {
+                         s.font_size = std::get<Px>(computed_math(*m, parent, c, parent)).v;
                      } else {
                          // An em here is the parent's font size.
                          s.font_size = to_px(std::get<Length>(v), parent, c);
@@ -489,6 +858,32 @@ std::vector<Property> build_table() {
                  },
                  [](ComputedStyle& s, const ComputedStyle& p) { s.display = p.display; }});
 
+    // Positioning (CSS Positioned Layout 3 section 2 and 3, and CSS 2.1
+    // section 9.9.1's z-index).
+    t.push_back({U"position", false, U"static", keywords({U"static", U"relative", U"absolute", U"fixed", U"sticky"}),
+                 [](const Specified& v, ComputedStyle& s, const ComputeContext&) {
+                     auto k = keyword_of(v);
+                     s.position = k == U"relative" ? Position::Relative : k == U"absolute" ? Position::Absolute
+                                : k == U"fixed" ? Position::Fixed : k == U"sticky" ? Position::Sticky
+                                                                                  : Position::Static;
+                 },
+                 [](ComputedStyle& s, const ComputedStyle& p) { s.position = p.position; }});
+    for (int i = 0; i < 4; i++)
+        t.push_back({std::u32string(kSides[i]), false, U"auto", lp_or({U"auto"}, true),
+                     [i](const Specified& v, ComputedStyle& s, const ComputeContext& c) { s.inset[i] = to_lpa(v, s, c); },
+                     [i](ComputedStyle& s, const ComputedStyle& p) { s.inset[i] = p.inset[i]; }});
+    t.push_back({U"z-index", false, U"auto",
+                 [](Cursor& c) -> std::optional<Specified> {
+                     if (auto k = keywords({U"auto"})(c)) return k;
+                     if (auto n = integer(c)) return Number{*n};
+                     return std::nullopt;
+                 },
+                 [](const Specified& v, ComputedStyle& s, const ComputeContext&) {
+                     if (auto* n = std::get_if<Number>(&v)) s.z_index = static_cast<int>(n->value);
+                     else s.z_index.reset();
+                 },
+                 [](ComputedStyle& s, const ComputedStyle& p) { s.z_index = p.z_index; }});
+
     t.push_back({U"background-color", false, U"transparent", [](Cursor& c) { return colour(c); },
                  [](const Specified& v, ComputedStyle& s, const ComputeContext&) { s.background_color = to_colour(v, s); },
                  [](ComputedStyle& s, const ComputedStyle& p) { s.background_color = p.background_color; }});
@@ -499,7 +894,7 @@ std::vector<Property> build_table() {
                          c.next();
                          return Number{v->token()->number / 100};
                      }
-                     if (auto n = number(c, true)) return Number{*n};
+                     if (auto n = number(c, true, PercentAs::Number)) return Number{*n};
                      return std::nullopt;
                  },
                  [](const Specified& v, ComputedStyle& s, const ComputeContext&) {
@@ -518,15 +913,13 @@ std::vector<Property> build_table() {
         t.push_back({U"border-" + side + U"-width", false, U"medium",
                      [](Cursor& c) -> std::optional<Specified> {
                          if (auto k = keywords({U"thin", U"medium", U"thick"})(c)) return k;
-                         auto v = length_percentage(c);
-                         if (v && std::holds_alternative<Percentage>(*v)) return std::nullopt;
-                         return v;
+                         return length_percentage(c, false, false);
                      },
                      [i](const Specified& v, ComputedStyle& s, const ComputeContext& c) {
                          if (auto* k = std::get_if<Keyword>(&v))
                              s.border_width[i] = k->name == U"thin" ? 1 : k->name == U"medium" ? 3 : 5;
                          else
-                             s.border_width[i] = to_px(std::get<Length>(v), s.font_size, c);
+                             s.border_width[i] = length_px(v, s.font_size, c);
                      },
                      [i](ComputedStyle& s, const ComputedStyle& p) { s.border_width[i] = p.border_width[i]; }});
         t.push_back({U"border-" + side + U"-style", false, U"none",
@@ -559,17 +952,21 @@ std::vector<Property> build_table() {
     auto size = [&](std::u32string name, std::u32string initial, LengthPercentageAuto ComputedStyle::*lpa_field,
                     MaxSize ComputedStyle::*max_field) {
         if (lpa_field) {
-            t.push_back({name, false, initial, lp_or({U"auto"}, false),
+            t.push_back({name, false, initial, lp_or({U"auto", U"min-content", U"max-content", U"fit-content"}, false),
                          [lpa_field](const Specified& v, ComputedStyle& s, const ComputeContext& c) {
                              s.*lpa_field = to_lpa(v, s, c);
                          },
                          [lpa_field](ComputedStyle& s, const ComputedStyle& p) { s.*lpa_field = p.*lpa_field; }});
         } else {
-            t.push_back({name, false, initial, lp_or({U"none"}, false),
+            t.push_back({name, false, initial, lp_or({U"none", U"min-content", U"max-content", U"fit-content"}, false),
                          [max_field](const Specified& v, ComputedStyle& s, const ComputeContext& c) {
-                             if (std::holds_alternative<Keyword>(v)) s.*max_field = None{};
-                             else if (auto* p = std::get_if<Percentage>(&v)) s.*max_field = Percent{p->value};
-                             else s.*max_field = Px{to_px(std::get<Length>(v), s.font_size, c)};
+                             if (auto* k = std::get_if<Keyword>(&v); k && k->name != U"none")
+                                 s.*max_field = std::visit([](auto x) -> MaxSize {
+                                     if constexpr (std::is_same_v<decltype(x), Auto>) return None{};
+                                     else return x;
+                                 }, to_lpa(v, s, c));
+                             else if (std::holds_alternative<Keyword>(v)) s.*max_field = None{};
+                             else s.*max_field = std::visit([](auto x) -> MaxSize { return x; }, to_lp(v, s, c));
                          },
                          [max_field](ComputedStyle& s, const ComputedStyle& p) { s.*max_field = p.*max_field; }});
         }
@@ -650,6 +1047,9 @@ std::vector<Property> build_table() {
                          c.next();
                          return Number{v->token()->number};
                      }
+                     // A math function's out of range result is clamped.
+                     if (v && is_math_function(*v))
+                         if (auto n = number(c, true)) return Number{std::clamp(*n, 1.0, 1000.0)};
                      return std::nullopt;
                  },
                  [](const Specified& v, ComputedStyle& s, const ComputeContext& c) {
@@ -688,6 +1088,7 @@ std::vector<Property> build_table() {
                      if (std::holds_alternative<Keyword>(v)) s.line_height = LineHeightNormal{};
                      else if (auto* n = std::get_if<Number>(&v)) s.line_height = n->value;
                      else if (auto* p = std::get_if<Percentage>(&v)) s.line_height = Px{s.font_size * p->value / 100};
+                     else if (auto* m = std::get_if<Math>(&v)) s.line_height = std::get<Px>(computed_math(*m, s.font_size, c, s.font_size));
                      else s.line_height = Px{to_px(std::get<Length>(v), s.font_size, c)};
                  },
                  [](ComputedStyle& s, const ComputedStyle& p) { s.line_height = p.line_height; }});
@@ -777,18 +1178,14 @@ std::vector<Property> build_table() {
                  [](const Specified& v, ComputedStyle& s, const ComputeContext& c) {
                      if (auto* k = std::get_if<Keyword>(&v))
                          s.flex_basis = k->name == U"content" ? FlexBasis{FlexBasisContent{}} : FlexBasis{Auto{}};
-                     else if (auto* p = std::get_if<Percentage>(&v))
-                         s.flex_basis = Percent{p->value};
                      else
-                         s.flex_basis = Px{to_px(std::get<Length>(v), s.font_size, c)};
+                         s.flex_basis = std::visit([](auto x) -> FlexBasis { return x; }, to_lp(v, s, c));
                  },
                  [](ComputedStyle& s, const ComputedStyle& p) { s.flex_basis = p.flex_basis; }});
     t.push_back({U"order", false, U"0",
                  [](Cursor& c) -> std::optional<Specified> {
-                     const ComponentValue* v = c.peek();
-                     if (!v || !v->is(T::Number) || !v->token()->integer) return std::nullopt;
-                     c.next();
-                     return Number{v->token()->number};
+                     if (auto n = integer(c)) return Number{*n};
+                     return std::nullopt;
                  },
                  [](const Specified& v, ComputedStyle& s, const ComputeContext&) {
                      s.order = static_cast<int>(std::get<Number>(v).value);
@@ -877,8 +1274,8 @@ std::vector<Property> build_table() {
                      Cursor inner(values);
                      int count = 0;
                      while (!inner.at_end()) {
-                         auto v = length_percentage(inner);
-                         if (!v || std::holds_alternative<Percentage>(*v) || ++count > 2) return std::nullopt;
+                         auto v = length_percentage(inner, false, false);
+                         if (!v || ++count > 2) return std::nullopt;
                      }
                      if (count == 0) return std::nullopt;
                      return Raw{values};
@@ -887,7 +1284,7 @@ std::vector<Property> build_table() {
                      const V& values = std::get<Raw>(v).values;
                      Cursor inner(values);
                      std::vector<double> px;
-                     while (auto l = length_percentage(inner)) px.push_back(to_px(std::get<Length>(*l), s.font_size, c));
+                     while (auto l = length_percentage(inner, false, false)) px.push_back(length_px(*l, s.font_size, c));
                      s.border_spacing_horizontal = px[0];
                      s.border_spacing_vertical = px.size() > 1 ? px[1] : px[0];
                  },
@@ -932,7 +1329,7 @@ std::vector<Property> build_table() {
                      if (auto* k = std::get_if<Keyword>(&v))
                          s.outline_width = k->name == U"thin" ? 1 : k->name == U"medium" ? 3 : 5;
                      else
-                         s.outline_width = to_px(std::get<Length>(v), s.font_size, c);
+                         s.outline_width = length_px(v, s.font_size, c);
                  },
                  [](ComputedStyle& s, const ComputedStyle& p) { s.outline_width = p.outline_width; }});
     // auto and invert, which browsers draw as the current colour.
@@ -945,12 +1342,10 @@ std::vector<Property> build_table() {
                  [](ComputedStyle& s, const ComputedStyle& p) { s.outline_color = p.outline_color; }});
     t.push_back({U"outline-offset", false, U"0",
                  [](Cursor& c) -> std::optional<Specified> {
-                     auto v = length_percentage(c, true);
-                     if (v && std::holds_alternative<Percentage>(*v)) return std::nullopt;
-                     return v;
+                     return length_percentage(c, true, false);
                  },
                  [](const Specified& v, ComputedStyle& s, const ComputeContext& c) {
-                     s.outline_offset = to_px(std::get<Length>(v), s.font_size, c);
+                     s.outline_offset = length_px(v, s.font_size, c);
                  },
                  [](ComputedStyle& s, const ComputedStyle& p) { s.outline_offset = p.outline_offset; }});
 
@@ -1187,6 +1582,9 @@ const std::unordered_map<std::u32string, Shorthand>& shorthands() {
         };
         add_four(U"margin", side_names(U"margin-", U""));
         add_four(U"padding", side_names(U"padding-", U""));
+        // inset sets the physical longhands, as margin does (CSS
+        // Positioned Layout 3 section 3.2).
+        add_four(U"inset", {U"top", U"right", U"bottom", U"left"});
         add_four(U"border-width", side_names(U"border-", U"-width"));
         add_four(U"border-style", side_names(U"border-", U"-style"));
         add_four(U"border-color", side_names(U"border-", U"-color"));
@@ -1535,6 +1933,8 @@ std::optional<Longhands> parse_property(std::u32string_view name, const V& value
     }
     return std::nullopt;
 }
+
+double Calc::resolve(double basis) const { return censor(calc_value(*node, basis), non_negative); }
 
 int property_count() { return static_cast<int>(table().size()); }
 

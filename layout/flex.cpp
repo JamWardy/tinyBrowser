@@ -59,7 +59,7 @@ public:
         cross_definite_ = row_ ? height_ : std::optional<double>(width_);
         auto gap = [&](const std::optional<css::LengthPercentage>& g, std::optional<double> basis) {
             if (!g) return 0.0;
-            if (std::holds_alternative<css::Percent>(*g) && !basis) return 0.0;
+            if (css::needs_basis(*g) && !basis) return 0.0;
             return resolve(*g, basis.value_or(0));
         };
         main_gap_ = gap(row_ ? s_.column_gap : s_.row_gap, main_available_);
@@ -68,7 +68,8 @@ public:
 
     double run() {
         // 9.1: the items, in order-modified document order.
-        for (auto& child : c_.children) items_.push_back(make_item(*child));
+        for (auto& child : c_.children)
+            if (!child->is_out_of_flow()) items_.push_back(make_item(*child));
         std::stable_sort(items_.begin(), items_.end(),
                          [](const Item& a, const Item& b) { return a.style->order < b.style->order; });
 
@@ -108,6 +109,7 @@ public:
         bool wrap = s_.flex_wrap != css::FlexWrap::Nowrap;
         int count = 0;
         for (auto& child : c_.children) {
+            if (child->is_out_of_flow()) continue;
             Intrinsic in = intrinsic_widths(*child);
             double margins = 0;
             for (int side : {kLeft, kRight})
@@ -190,8 +192,10 @@ private:
         std::optional<double> base;
         if (auto* px = std::get_if<css::Px>(&s.flex_basis)) {
             base = s.box_sizing == css::BoxSizing::BorderBox ? px->v : px->v + item.frame_main;
-        } else if (auto* p = std::get_if<css::Percent>(&s.flex_basis); p && main_available_) {
-            double v = p->v * *main_available_ / 100;
+        } else if (css::needs_basis(s.flex_basis) && main_available_) {
+            double v = std::holds_alternative<css::Calc>(s.flex_basis)
+                           ? std::get<css::Calc>(s.flex_basis).resolve(*main_available_)
+                           : std::get<css::Percent>(s.flex_basis).v * *main_available_ / 100;
             base = s.box_sizing == css::BoxSizing::BorderBox ? v : v + item.frame_main;
         } else if (std::holds_alternative<css::Auto>(s.flex_basis)) {
             // flex-basis: auto takes the main size property's value.

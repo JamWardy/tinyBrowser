@@ -31,6 +31,7 @@ paint::FontId font_of(const css::ComputedStyle& s) {
 
 double resolve(const css::LengthPercentage& v, double basis) {
     if (auto* px = std::get_if<css::Px>(&v)) return px->v;
+    if (auto* c = std::get_if<css::Calc>(&v)) return c->resolve(basis);
     return std::get<css::Percent>(v).v * basis / 100;
 }
 
@@ -38,12 +39,14 @@ double resolve(const css::LengthPercentage& v, double basis) {
 std::optional<double> resolve(const css::LengthPercentageAuto& v, std::optional<double> basis) {
     if (auto* px = std::get_if<css::Px>(&v)) return px->v;
     if (auto* p = std::get_if<css::Percent>(&v); p && basis) return p->v * *basis / 100;
+    if (auto* c = std::get_if<css::Calc>(&v); c && basis) return c->resolve(*basis);
     return std::nullopt;
 }
 
 std::optional<double> resolve(const css::MaxSize& v, std::optional<double> basis) {
     if (auto* px = std::get_if<css::Px>(&v)) return px->v;
     if (auto* p = std::get_if<css::Percent>(&v); p && basis) return p->v * *basis / 100;
+    if (auto* c = std::get_if<css::Calc>(&v); c && basis) return c->resolve(*basis);
     return std::nullopt;
 }
 
@@ -103,7 +106,10 @@ struct AtomicAtom {
     BlockBox* box;
     bool breaks;  // a line may break around it
 };
-using Atom = std::variant<Word, Space, Tab, ForcedBreak, EdgeStart, EdgeEnd, AtomicAtom>;
+struct OutOfFlowAtom {
+    BlockBox* box;
+};
+using Atom = std::variant<Word, Space, Tab, ForcedBreak, EdgeStart, EdgeEnd, AtomicAtom, OutOfFlowAtom>;
 
 bool wraps(css::WhiteSpace w) { return w == css::WhiteSpace::Normal || w == css::WhiteSpace::PreWrap || w == css::WhiteSpace::PreLine; }
 
@@ -150,6 +156,8 @@ std::vector<Atom> make_atoms(const std::vector<InlineItem>& content) {
             atoms.push_back(EdgeStart{start->box, start->edge});
         } else if (auto* end = std::get_if<InlineEnd>(&item)) {
             atoms.push_back(EdgeEnd{end->box, end->edge});
+        } else if (auto* oof = std::get_if<OutOfFlow>(&item)) {
+            atoms.push_back(OutOfFlowAtom{oof->box});
         } else {
             BlockBox* box = std::get<Atomic>(item).box;
             atoms.push_back(AtomicAtom{box, true});
@@ -325,6 +333,10 @@ private:
                 break;
             }
             if (edge > 0) has_content_ = true;
+        } else if (auto* oof = std::get_if<OutOfFlowAtom>(&a)) {
+            // After a space waiting to be placed, which stays unless
+            // the line breaks there.
+            out_of_flow_.push_back({oof->box, x_ + (pending_space_ ? pending_space_width_ : 0)});
         } else if (auto* at = std::get_if<AtomicAtom>(&a)) {
             flush_pending_space();
             BlockBox& atomic = *at->box;
@@ -379,6 +391,11 @@ private:
 
         bool empty = !has_content_ && line_.fragments.empty() && line_.atomics.empty();
         if (empty && !forced) {
+            for (auto [box, x] : out_of_flow_) {
+                box->static_x = content_left_ + x;
+                box->static_y = line_.top;
+            }
+            out_of_flow_.clear();
             pieces_.erase(std::remove_if(pieces_.begin(), pieces_.end(),
                                          [&](const Piece& p) { return p.line == static_cast<int>(lines_count()); }),
                           pieces_.end());
@@ -419,6 +436,19 @@ private:
             }
         }
         for (BlockBox* atomic : line_.atomics) atomic->x += shift;
+        // An absolutely positioned box that was block-level goes below a
+        // line with something on it, as Blink places it; one that was
+        // inline goes where it is on the line.
+        for (auto [box, x] : out_of_flow_) {
+            if (was_block_level(*box) && !empty) {
+                box->static_x = content_left_;
+                box->static_y = line_.top + line_.height;
+            } else {
+                box->static_x = content_x + shift + x;
+                box->static_y = line_.top;
+            }
+        }
+        out_of_flow_.clear();
         for (auto& [atomic, baseline] : atomic_baselines_) atomic->y = line_.baseline - baseline;
         atomic_baselines_.clear();
         for (auto& p : pieces_) {
@@ -464,7 +494,14 @@ private:
     std::vector<OpenBox> open_;
     std::vector<Piece> pieces_;
     std::vector<std::pair<BlockBox*, double>> atomic_baselines_;
+    std::vector<std::pair<BlockBox*, double>> out_of_flow_;  // on this line, at these x
     std::set<BlockBox*> laid_out_;
+
+    static bool was_block_level(const BlockBox& box) {
+        auto d = box.style->original_display;
+        return d == css::Display::Block || d == css::Display::ListItem || d == css::Display::Flex ||
+               d == css::Display::Grid || d == css::Display::FlowRoot || d == css::Display::Table;
+    }
 
 public:
     static std::optional<double> last_baseline(const BlockBox& box) {
@@ -473,7 +510,8 @@ public:
         if (!box.lines.empty()) return box.lines.back().baseline;
         if (box.own_baseline && box.children.empty()) return box.own_baseline;
         for (auto it = box.children.rbegin(); it != box.children.rend(); ++it)
-            if (auto b = last_baseline(**it)) return *b + (*it)->y;
+            if (!(*it)->is_out_of_flow())
+                if (auto b = last_baseline(**it)) return *b + (*it)->y;
         return std::nullopt;
     }
 };
@@ -609,7 +647,12 @@ bool is_control(const BlockBox& box) {
 
 // Moves a block's contents down, for align-content.
 void shift_contents(BlockBox& box, double dy) {
-    for (auto& child : box.children) child->y += dy;
+    for (auto& child : box.children) {
+        child->y += dy;
+        child->static_y += dy;
+    }
+    for (auto& item : box.inline_content)
+        if (auto* oof = std::get_if<OutOfFlow>(&item)) oof->box->static_y += dy;
     for (auto& line : box.lines) {
         line.top += dy;
         line.baseline += dy;
@@ -624,7 +667,8 @@ std::optional<double> first_baseline(const BlockBox& box) {
     if (box.own_baseline) return box.own_baseline;
     if (!box.lines.empty()) return box.lines.front().baseline;
     for (const auto& child : box.children)
-        if (auto b = first_baseline(*child)) return *b + child->y;
+        if (!child->is_out_of_flow())
+            if (auto b = first_baseline(*child)) return *b + child->y;
     return std::nullopt;
 }
 
@@ -649,8 +693,16 @@ void solve_width(BlockBox& box, double cb_width, std::optional<double> forced_wi
     auto content_from = [&](double specified) {
         return s.box_sizing == css::BoxSizing::BorderBox ? std::max(0.0, specified - frame) : specified;
     };
+    // min-content, max-content and fit-content give border boxes.
+    double available = cb_width - margin_left.value_or(0) - margin_right.value_or(0);
+    auto keyword = [&](const auto& v) -> std::optional<double> {
+        auto w = intrinsic_width(box, v, available);
+        if (w) return std::max(0.0, *w - frame);
+        return std::nullopt;
+    };
     std::optional<double> width = forced_width ? forced_width : resolve(s.width, cb_width);
     if (width && !forced_width) width = content_from(*width);
+    if (!forced_width && !width) width = keyword(s.width);
 
     auto solve = [&](std::optional<double> content) {
         double ml = margin_left.value_or(0), mr = margin_right.value_or(0);
@@ -670,8 +722,14 @@ void solve_width(BlockBox& box, double cb_width, std::optional<double> forced_wi
     };
     auto [w, ml, mr] = solve(width);
     // 10.4: max-width, then min-width, each solving again.
-    if (auto max = resolve(s.max_width, cb_width); max && w > content_from(*max)) std::tie(w, ml, mr) = solve(content_from(*max));
-    if (auto min = resolve(s.min_width, cb_width); min && w < content_from(*min)) std::tie(w, ml, mr) = solve(content_from(*min));
+    auto max = resolve(s.max_width, cb_width);
+    if (max) max = content_from(*max);
+    else max = keyword(s.max_width);
+    if (max && w > *max) std::tie(w, ml, mr) = solve(*max);
+    auto min = resolve(s.min_width, cb_width);
+    if (min) min = content_from(*min);
+    else min = keyword(s.min_width);
+    if (min && w < *min) std::tie(w, ml, mr) = solve(*min);
     box.width = w + frame;
     box.margin[kLeft] = ml;
     box.margin[kRight] = mr;
@@ -732,6 +790,14 @@ ContentResult layout_contents(BlockBox& box, std::optional<double> content_heigh
     double width = box.content_width();
     double cx = box.border[kLeft] + box.padding[kLeft];
     double cy = box.border[kTop] + box.padding[kTop];
+    // An absolutely positioned child of a flex or grid container starts at
+    // its content box's corner.
+    if (is_flex_container(box) || is_grid_container(box))
+        for (auto& child : box.children)
+            if (child->is_out_of_flow()) {
+                child->static_x = cx;
+                child->static_y = cy;
+            }
     if (is_flex_container(box)) {
         double height = layout_flex(box, width, content_height);
         return {height, std::nullopt, std::nullopt, false};
@@ -749,6 +815,8 @@ ContentResult layout_contents(BlockBox& box, std::optional<double> content_heigh
             for (BlockBox* atomic : line.atomics) atomic->y += cy;
         }
         for (auto& piece : box.inline_pieces) piece.rect.y += cy;
+        for (auto& item : box.inline_content)
+            if (auto* oof = std::get_if<OutOfFlow>(&item)) oof->box->static_y += cy;
         return {height, std::nullopt, std::nullopt, box.lines.empty()};
     }
 
@@ -757,6 +825,13 @@ ContentResult layout_contents(BlockBox& box, std::optional<double> content_heigh
     std::optional<CollapsedMargin> through_top;
     bool first = true;
     for (auto& child : box.children) {
+        if (child->is_out_of_flow()) {
+            // Where its top margin edge would be, its own margins not
+            // collapsing with the others'.
+            child->static_x = cx;
+            child->static_y = cy + y + (first && top_joins ? 0 : pending.value());
+            continue;
+        }
         BlockResult r = layout_block(*child, width, content_height, false);
         child->x = cx + child->margin[kLeft];
         // A text control's placeholder takes no room: it lies over the
@@ -816,13 +891,15 @@ BlockResult layout_for(BlockBox& box, const LayoutKey& key) {
     return layout_block(box, key.cb_width, key.cb_height, key.new_context, key.size ? &*key.size : nullptr);
 }
 
-// The boxes a box places: its children and the atomic inlines on its
-// lines.
+// The boxes a box places: its children, the atomic inlines on its
+// lines, and the absolutely positioned boxes in its inline content.
 template <typename F>
 void each_placed(BlockBox& box, F f) {
     for (auto& child : box.children) f(*child);
     for (auto& line : box.lines)
         for (BlockBox* atomic : line.atomics) f(*atomic);
+    for (auto& item : box.inline_content)
+        if (auto* oof = std::get_if<OutOfFlow>(&item)) f(*oof->box);
 }
 
 void store(BlockBox& box, const LayoutKey& key, const BlockResult& result) {
@@ -830,6 +907,12 @@ void store(BlockBox& box, const LayoutKey& key, const BlockResult& result) {
                   box.inline_pieces, box.marker, box.own_baseline, {}};
     bool complete = true;
     each_placed(box, [&](BlockBox& b) {
+        // An absolutely positioned box is laid out after, by positioning;
+        // only its static position is this box's.
+        if (b.is_out_of_flow()) {
+            e.placed.push_back({&b, b.static_x, b.static_y, std::nullopt});
+            return;
+        }
         std::optional<LayoutKey> k = b.layout_cache ? b.layout_cache->current : std::nullopt;
         complete = complete && k;
         e.placed.push_back({&b, b.x, b.y, k});
@@ -854,6 +937,11 @@ void restore(BlockBox& box, const LayoutEntry& e) {
     box.marker = e.marker;
     box.own_baseline = e.own_baseline;
     for (const Placement& p : e.placed) {
+        if (p.box->is_out_of_flow()) {
+            p.box->static_x = p.x;
+            p.box->static_y = p.y;
+            continue;
+        }
         p.box->x = p.x;
         p.box->y = p.y;
         if (cache_of(*p.box).current != p.key) layout_for(*p.box, *p.key);
@@ -1016,7 +1104,10 @@ Intrinsic intrinsic_widths(const BlockBox& box, bool use_width) {
     auto& kept = cache_of(box).intrinsic[use_width];
     if (!kept) {
         Intrinsic in = measure_intrinsic(box, use_width);
+        // width: min-content or max-content contributes that size alone.
         const auto& s = *box.style;
+        if (use_width && std::holds_alternative<css::MinContent>(s.width)) in.max = in.min;
+        if (use_width && std::holds_alternative<css::MaxContent>(s.width)) in.min = in.max;
         // Its contributions keep to its min-width and max-width, as
         // Blink's min-content and max-content contributions do.
         if (use_width && !is_replaced(box) && !box.table_part<BlockBox::TableWrapper>()) {
@@ -1066,6 +1157,7 @@ Intrinsic measure_intrinsic(const BlockBox& box, bool use_width) {
     Intrinsic result{0, 0};
     if (!box.children.empty()) {
         for (const auto& child : box.children) {
+            if (child->is_out_of_flow()) continue;
             Intrinsic c = intrinsic_widths(*child);
             double margins = 0;
             for (int side : {kLeft, kRight})
@@ -1129,6 +1221,7 @@ void layout_tree(BlockBox& root, double viewport_width, double viewport_height) 
     layout_block(root, viewport_width, viewport_height, true);
     root.x = root.margin[kLeft];
     root.y = root.margin[kTop];
+    position_boxes(root, viewport_width, viewport_height);
 }
 
 }  // namespace layout

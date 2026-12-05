@@ -19,6 +19,10 @@ CTLineRef make_line(std::u32string_view text, paint::FontId font, CGColorRef col
 
 // Draws the commands that touch the vertical range [top, bottom) into a
 // context whose y goes down.
-void draw(CGContextRef context, const paint::DisplayList& list, double top, double bottom);
+// Draws the part of the page from top to bottom, the window scrolled to
+// scroll and this high: fixed and sticky groups are placed for it here,
+// as Chrome's compositor places them.
+void draw(CGContextRef context, const paint::DisplayList& list, double scroll, double viewport_height, double top,
+          double bottom);
 
 }  // namespace platform

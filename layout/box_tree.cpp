@@ -60,7 +60,12 @@ TextRun text_run(const dom::Text& node, const css::ComputedStyle& style, const d
     return run;
 }
 
-using FlowItem = std::variant<std::unique_ptr<BlockBox>, InlineItem>;
+// An absolutely positioned box in a flow: among inline content if any is
+// beside it, else among the blocks; either way it splits nothing.
+struct Positioned {
+    std::unique_ptr<BlockBox> box;
+};
+using FlowItem = std::variant<std::unique_ptr<BlockBox>, InlineItem, Positioned>;
 using Nodes = std::vector<const dom::Node*>;
 
 bool is_whitespace_only(const dom::Node* node) {
@@ -189,7 +194,8 @@ private:
             finish_text();
             const dom::Element* inner_link = link;
             if ((e->is_html(U"a") || e->is_html(U"area")) && e->has_attribute(U"href")) inner_link = e;
-            box.children.push_back(block_for(*e, decorations, inner_link));
+            bool positioned = style_of(*e).position == css::Position::Absolute || style_of(*e).position == css::Position::Fixed;
+            box.children.push_back(block_for(*e, positioned ? std::vector<Decoration>{} : decorations, inner_link));
         }
         finish_text();
     }
@@ -274,8 +280,15 @@ private:
     void sort_flow(BlockBox& box, std::vector<FlowItem> flow) {
         bool has_blocks = false;
         for (const auto& item : flow) has_blocks = has_blocks || std::holds_alternative<std::unique_ptr<BlockBox>>(item);
+        auto inline_positioned = [&](Positioned& p, BlockBox& holder) {
+            holder.inline_content.push_back(OutOfFlow{p.box.get()});
+            box.atomic_boxes.push_back(std::move(p.box));
+        };
         if (!has_blocks) {
-            for (auto& item : flow) box.inline_content.push_back(std::move(std::get<InlineItem>(item)));
+            for (auto& item : flow) {
+                if (auto* p = std::get_if<Positioned>(&item)) inline_positioned(*p, box);
+                else box.inline_content.push_back(std::move(std::get<InlineItem>(item)));
+            }
             return;
         }
         std::unique_ptr<BlockBox> anonymous;
@@ -297,6 +310,11 @@ private:
             if (auto* block = std::get_if<std::unique_ptr<BlockBox>>(&item)) {
                 finish_anonymous();
                 box.children.push_back(std::move(*block));
+                continue;
+            }
+            if (auto* p = std::get_if<Positioned>(&item)) {
+                if (anonymous) inline_positioned(*p, *anonymous);
+                else box.children.push_back(std::move(p->box));
                 continue;
             }
             if (!anonymous) start_anonymous();
@@ -359,7 +377,11 @@ private:
             if ((element->is_html(U"a") || element->is_html(U"area")) && element->has_attribute(U"href"))
                 inner_link = element;
 
-            if (s.display == Display::Table) {
+            if (s.position == css::Position::Absolute || s.position == css::Position::Fixed) {
+                // Decorations don't reach into it (CSS Text Decoration 3
+                // section 2.1).
+                flow.push_back(Positioned{block_for(*element, {}, inner_link)});
+            } else if (s.display == Display::Table) {
                 flow.push_back(block_for(*element, decorations, inner_link));
             } else if (is_block_level(s.display)) {
                 int number = s.display == Display::ListItem ? ++ordinal : 0;
@@ -607,10 +629,10 @@ std::unique_ptr<BlockBox> build_box_tree(dom::Document& document, const css::Sty
 }
 
 paint::Rect page_rect(const BlockBox& box) {
-    paint::Rect r{box.x, box.y, box.width, box.height};
+    paint::Rect r{box.x + box.offset_x, box.y + box.offset_y, box.width, box.height};
     for (const BlockBox* p = box.parent; p; p = p->parent) {
-        r.x += p->x;
-        r.y += p->y;
+        r.x += p->x + p->offset_x;
+        r.y += p->y + p->offset_y;
     }
     return r;
 }

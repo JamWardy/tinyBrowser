@@ -17,35 +17,82 @@ using css::kLeft;
 using css::kRight;
 using css::kTop;
 
-bool clips(const BlockBox& box) {
-    return box.style->overflow_x != css::Overflow::Visible || box.style->overflow_y != css::Overflow::Visible;
-}
-
 bool inside(double x, double y, double left, double top, double width, double height) {
     return x >= left && x < left + width && y >= top && y < top + height;
 }
 
-// at is the box's border box's top left on the page.
-const dom::Node* hit(const BlockBox& box, double ax, double ay, double x, double y) {
+bool in_clip(const std::vector<paint::Rect>& clips, double x, double y) {
+    for (const paint::Rect& r : clips)
+        if (!inside(x, y, r.x, r.y, r.width, r.height)) return false;
+    return true;
+}
+
+// What's in flow in a box, front first, the layers in it left to their
+// stacking context; at is its border box's top left.
+const dom::Node* hit_flow(const BlockBox& box, double ax, double ay, double x, double y, bool own) {
     // A box that clips hides what's outside its padding box.
-    if (clips(box) &&
-        !inside(x, y, ax + box.border[kLeft], ay + box.border[kTop],
-                box.width - box.border[kLeft] - box.border[kRight], box.height - box.border[kTop] - box.border[kBottom]))
-        return box.element && inside(x, y, ax, ay, box.width, box.height) ? box.element : nullptr;
+    bool hit_self = own && box.element;
+    if (clips(box) && !inside(x, y, ax + box.border[kLeft], ay + box.border[kTop],
+                              box.width - box.border[kLeft] - box.border[kRight],
+                              box.height - box.border[kTop] - box.border[kBottom]))
+        return hit_self && inside(x, y, ax, ay, box.width, box.height) ? box.element : nullptr;
     // Later boxes are drawn over earlier ones, so they're tried first.
-    for (auto it = box.children.rbegin(); it != box.children.rend(); ++it)
-        if (const dom::Node* n = hit(**it, ax + (*it)->x, ay + (*it)->y, x, y)) return n;
+    for (auto it = box.children.rbegin(); it != box.children.rend(); ++it) {
+        if (is_layer(**it)) continue;
+        if (const dom::Node* n = hit_flow(**it, ax + (*it)->x, ay + (*it)->y, x, y, true)) return n;
+    }
     for (const Line& line : box.lines) {
         for (const BlockBox* atomic : line.atomics)
-            if (const dom::Node* n = hit(*atomic, ax + atomic->x, ay + atomic->y, x, y)) return n;
+            if (!is_layer(*atomic))
+                if (const dom::Node* n = hit_flow(*atomic, ax + atomic->x, ay + atomic->y, x, y, true)) return n;
         if (y < ay + line.top || y >= ay + line.top + line.height) continue;
         for (const TextFragment& f : line.fragments)
             if (x >= ax + f.x && x < ax + f.x + f.width && f.run->node) return f.run->node;
     }
-    if (box.element && inside(x, y, ax, ay, box.width, box.height)) return box.element;
+    if (hit_self && inside(x, y, ax, ay, box.width, box.height)) return box.element;
     return nullptr;
 }
 
+struct View {
+    double scroll, height;
+};
+
+const dom::Node* hit_context(const BlockBox& root, double x, double y, double shift, const View& view);
+
+const dom::Node* hit_layer(const BlockBox& layer, const BlockBox& context, double x, double y, double shift,
+                           const View& view) {
+    if (!in_clip(layer_clips(layer, context), x, y)) return nullptr;
+    if (creates_stacking_context(layer)) return hit_context(layer, x, y, shift, view);
+    paint::Rect at = page_rect(layer);
+    return hit_flow(layer, at.x, at.y, x, y, true);
+}
+
+// A stacking context, in the reverse of its painting order, its point
+// moved as the window moves a fixed or sticky one.
+const dom::Node* hit_context(const BlockBox& root, double x, double y, double shift, const View& view) {
+    if (root.parent && root.style->position == css::Position::Fixed) {
+        double dy = view.scroll - shift;
+        y -= dy;
+        shift += dy;
+    } else if (root.sticky) {
+        double start = view.scroll - shift;
+        double dy = root.sticky->offset(start, start + view.height);
+        y -= dy;
+        shift += dy;
+    }
+    std::vector<const BlockBox*> layers = layers_of(root);
+    auto first_level = std::find_if(layers.begin(), layers.end(), [](const BlockBox* b) { return stack_level(*b) >= 0; });
+    for (auto it = layers.end(); it != first_level;)
+        if (const dom::Node* n = hit_layer(**--it, root, x, y, shift, view)) return n;
+    paint::Rect at = page_rect(root);
+    if (const dom::Node* n = hit_flow(root, at.x, at.y, x, y, false)) return n;
+    for (auto it = first_level; it != layers.begin();)
+        if (const dom::Node* n = hit_layer(**--it, root, x, y, shift, view)) return n;
+    if (root.element && inside(x, y, at.x, at.y, at.width, at.height)) return root.element;
+    return nullptr;
+}
+
+// From the box's border box.
 double content_left(const BlockBox& box) { return box.border[kLeft] + box.padding[kLeft]; }
 
 double prefix_width(const TextFragment& f, size_t count) {
@@ -64,16 +111,17 @@ double x_of(const BlockBox& editor, const Line& line, size_t offset) {
 
 }  // namespace
 
-const dom::Node* node_at(const BlockBox& root, double x, double y) { return hit(root, root.x, root.y, x, y); }
+const dom::Node* node_at(const BlockBox& root, double x, double y, double scroll_y, double viewport_height) {
+    return hit_context(root, x, y, 0, View{scroll_y, viewport_height});
+}
 
 const BlockBox* box_for(const BlockBox& box, const dom::Element& element) {
     if (box.element == &element) return &box;
-    for (const auto& child : box.children)
-        if (const BlockBox* b = box_for(*child, element)) return b;
-    for (const Line& line : box.lines)
-        for (const BlockBox* atomic : line.atomics)
-            if (const BlockBox* b = box_for(*atomic, element)) return b;
-    return nullptr;
+    const BlockBox* found = nullptr;
+    for_each_child(box, [&](const BlockBox& child) {
+        if (!found) found = box_for(child, element);
+    });
+    return found;
 }
 
 namespace {

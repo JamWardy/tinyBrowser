@@ -279,11 +279,46 @@ void draw_focus_ring(CGContextRef context, const paint::DrawFocusRing& f) {
 
 }  // namespace
 
-void draw(CGContextRef context, const paint::DisplayList& list, double top, double bottom) {
+void draw(CGContextRef context, const paint::DisplayList& list, double scroll, double viewport_height, double top,
+          double bottom) {
     // The view's y goes down, so text would come out upside down without
     // flipping it back.
     CGContextSetTextMatrix(context, CGAffineTransformMakeScale(1, -1));
+    // How far each open fixed or sticky group moves what's in it.
+    std::vector<double> shifts;
+    double shift = 0;
+    auto open_group = [&](double dy) {
+        shifts.push_back(dy);
+        shift += dy;
+        top -= dy;
+        bottom -= dy;
+        CGContextSaveGState(context);
+        CGContextTranslateCTM(context, 0, dy);
+    };
+    auto close_group = [&] {
+        if (shifts.empty()) return;
+        double dy = shifts.back();
+        shifts.pop_back();
+        shift -= dy;
+        top += dy;
+        bottom += dy;
+        CGContextRestoreGState(context);
+    };
     for (const paint::Command& command : list) {
+        if (std::holds_alternative<paint::BeginFixed>(command)) {
+            // Back by the scroll, so it's where it would be unscrolled.
+            open_group(scroll - shift);
+            continue;
+        }
+        if (auto* s = std::get_if<paint::BeginSticky>(&command)) {
+            double view = scroll - shift;
+            open_group(s->vertical.offset(view, view + viewport_height));
+            continue;
+        }
+        if (std::holds_alternative<paint::EndFixed>(command) || std::holds_alternative<paint::EndSticky>(command)) {
+            close_group();
+            continue;
+        }
         if (auto* f = std::get_if<paint::FillRect>(&command)) {
             if (f->rect.y > bottom || f->rect.y + f->rect.height < top) continue;
             fill_rect(context, *f);

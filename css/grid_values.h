@@ -10,9 +10,9 @@
 
 namespace css {
 
-// Turns a non-negative length or percentage token into its computed
-// value, or nullopt if it isn't one.
-using LengthResolver = std::function<std::optional<LengthPercentage>(const Token&)>;
+// Turns a non-negative length or percentage, or a math function giving
+// one, into its computed value, or nullopt if it isn't one.
+using LengthResolver = std::function<std::optional<LengthPercentage>(const ComponentValue&)>;
 
 // The grid properties' grammars, from CSS Grid Layout 1. Each returns
 // nullopt for a value that doesn't match, which makes the declaration

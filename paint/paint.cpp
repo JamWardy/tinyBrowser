@@ -28,6 +28,8 @@ Radii radii_of(const css::ComputedStyle& s, double width, double height) {
     for (int i = 0; i < 4; i++) {
         if (auto* px = std::get_if<css::Px>(&s.border_radius[i]))
             r[i] = px->v;
+        else if (auto* c = std::get_if<css::Calc>(&s.border_radius[i]))
+            r[i] = c->resolve(std::min(width, height));
         else  // a percentage, of the smaller side as its one radius
             r[i] = std::get<css::Percent>(s.border_radius[i]).v * std::min(width, height) / 100;
     }
@@ -185,30 +187,43 @@ bool clips(const css::ComputedStyle& s) {
     return s.overflow_x != css::Overflow::Visible || s.overflow_y != css::Overflow::Visible;
 }
 
-void paint_block(const BlockBox& box, Point at, const BlockBox* skip_background, DisplayList& list) {
-    const auto& s = *box.style;
-    bool group = s.opacity < 1;
-    if (group) list.push_back(BeginOpacity{s.opacity});
+// Blink's paint phases: block backgrounds and borders, then what's
+// inline (text, replaced content, controls and markers), then outlines.
+enum class Phase { Background, Foreground, Outline };
 
+const BlockBox* g_skip_background = nullptr;
+
+void paint_own_background(const BlockBox& box, Point at, DisplayList& list) {
     if (auto* cell = box.table_part<BlockBox::TableCell>(); cell && cell->paint) {
         paint_cell(box, at, list);
     } else if (!box.is_anonymous() && !box.table_part<BlockBox::TableRow>() &&
                !box.table_part<BlockBox::TableRowGroup>()) {
         // Rows and row groups paint nothing of their own: their cells
         // paint their backgrounds (CSS Tables 3 section 5.3.2).
-        paint_background_and_border(s, {at.x, at.y, box.width, box.height}, box.border, &box != skip_background,
-                                    list);
+        paint_background_and_border(*box.style, {at.x, at.y, box.width, box.height}, box.border,
+                                    &box != g_skip_background, list);
     }
-    if (box.element) {
-        paint_control(box, at, list);
-        paint_image(box, at, list);
+}
+
+void paint_atomically(const BlockBox& box, Point at, DisplayList& list);
+
+// One phase for a box and what's in flow in it, the layers in it left
+// to their stacking context.
+void paint_phase(const BlockBox& box, Point at, Phase phase, bool own_background, DisplayList& list) {
+    const auto& s = *box.style;
+    if (phase == Phase::Background && own_background) paint_own_background(box, at, list);
+    if (phase == Phase::Foreground) {
+        if (box.element) {
+            paint_control(box, at, list);
+            paint_image(box, at, list);
+        }
+        if (box.broken_image_icon)
+            list.push_back(DrawControl{DrawControl::Kind::BrokenImage, {at.x, at.y, box.width, box.height}, false,
+                                       false, s.color});
+        if (box.marker)
+            list.push_back(DrawText{at.x + box.marker->x, at.y + box.marker->baseline, box.marker->text,
+                                    box.marker->font, box.marker->colour});
     }
-    if (box.broken_image_icon)
-        list.push_back(DrawControl{DrawControl::Kind::BrokenImage, {at.x, at.y, box.width, box.height}, false, false,
-                                   s.color});
-    if (box.marker)
-        list.push_back(DrawText{at.x + box.marker->x, at.y + box.marker->baseline, box.marker->text,
-                                box.marker->font, box.marker->colour});
 
     // Overflow clips at the padding box.
     bool clip = clips(s);
@@ -217,37 +232,95 @@ void paint_block(const BlockBox& box, Point at, const BlockBox* skip_background,
                                   box.width - box.border[css::kLeft] - box.border[css::kRight],
                                   box.height - box.border[css::kTop] - box.border[css::kBottom]}});
 
-    for (const auto& child : box.children)
-        paint_block(*child, {at.x + child->x, at.y + child->y}, skip_background, list);
-
-    // The selection's highlight goes behind the text.
-    bool editing = g_editing && g_editing->editor == &box;
-    if (editing && g_editing->start != g_editing->end)
-        for (const Rect& r : layout::selection_rects(box, g_editing->start, g_editing->end))
-            list.push_back(FillRect{r, css::Rgba{0xB4, 0xD7, 0xFF, 1}});
-
-    for (const auto& piece : box.inline_pieces) {
-        std::array<double, 4> widths = piece.box->style->border_width;
-        if (!piece.start_edge) widths[css::kLeft] = 0;
-        if (!piece.end_edge) widths[css::kRight] = 0;
-        Rect rect{at.x + piece.rect.x, at.y + piece.rect.y, piece.rect.width, piece.rect.height};
-        paint_background_and_border(*piece.box->style, rect, widths, true, list);
-    }
-    for (const auto& line : box.lines) {
-        for (const auto& f : line.fragments) {
-            list.push_back(DrawText{at.x + f.x, at.y + line.baseline, f.text, f.font, f.run->style->color});
-            paint_decorations(f, at.x + f.x, at.y + line.baseline, list);
+    for (const auto& child : box.children) {
+        if (layout::is_layer(*child)) continue;
+        Point c{at.x + child->x, at.y + child->y};
+        if (layout::paints_atomically(*child)) {
+            if (phase == Phase::Foreground) paint_atomically(*child, c, list);
+            continue;
         }
-        for (const BlockBox* atomic : line.atomics)
-            paint_block(*atomic, {at.x + atomic->x, at.y + atomic->y}, skip_background, list);
+        paint_phase(*child, c, phase, true, list);
     }
-    if (editing && g_editing->start == g_editing->end && g_editing->caret_on) {
-        layout::CaretRect caret = layout::caret_rect(box, g_editing->start);
-        list.push_back(FillRect{{caret.x, caret.y, 1, caret.height}, s.color});
+
+    if (phase == Phase::Foreground) {
+        // The selection's highlight goes behind the text.
+        bool editing = g_editing && g_editing->editor == &box;
+        if (editing && g_editing->start != g_editing->end)
+            for (const Rect& r : layout::selection_rects(box, g_editing->start, g_editing->end))
+                list.push_back(FillRect{r, css::Rgba{0xB4, 0xD7, 0xFF, 1}});
+        for (const auto& piece : box.inline_pieces) {
+            std::array<double, 4> widths = piece.box->style->border_width;
+            if (!piece.start_edge) widths[css::kLeft] = 0;
+            if (!piece.end_edge) widths[css::kRight] = 0;
+            Rect rect{at.x + piece.rect.x, at.y + piece.rect.y, piece.rect.width, piece.rect.height};
+            paint_background_and_border(*piece.box->style, rect, widths, true, list);
+        }
+        for (const auto& line : box.lines) {
+            for (const auto& f : line.fragments) {
+                list.push_back(DrawText{at.x + f.x, at.y + line.baseline, f.text, f.font, f.run->style->color});
+                paint_decorations(f, at.x + f.x, at.y + line.baseline, list);
+            }
+            for (const BlockBox* atomic : line.atomics)
+                if (!layout::is_layer(*atomic)) paint_atomically(*atomic, {at.x + atomic->x, at.y + atomic->y}, list);
+        }
+        if (editing && g_editing->start == g_editing->end && g_editing->caret_on) {
+            layout::CaretRect caret = layout::caret_rect(box, g_editing->start);
+            list.push_back(FillRect{{caret.x, caret.y, 1, caret.height}, s.color});
+        }
     }
     if (clip) list.push_back(EndClip{});
-    paint_outline(box, at, list);
+    if (phase == Phase::Outline) paint_outline(box, at, list);
+}
+
+// Painted whole, as if it made a stacking context (CSS 2.1 Appendix E,
+// step 7.2.1.4).
+void paint_atomically(const BlockBox& box, Point at, DisplayList& list) {
+    for (Phase phase : {Phase::Background, Phase::Foreground, Phase::Outline})
+        paint_phase(box, at, phase, true, list);
+}
+
+Point page_point(const BlockBox& box) {
+    Rect r = layout::page_rect(box);
+    return {r.x, r.y};
+}
+
+void paint_context(const BlockBox& root, DisplayList& list);
+
+// A layer, in the clips of the boxes on its containing block chain.
+void paint_layer(const BlockBox& layer, const BlockBox& context, DisplayList& list) {
+    std::vector<Rect> clips = layout::layer_clips(layer, context);
+    for (const Rect& r : clips) list.push_back(BeginClip{r});
+    if (layout::creates_stacking_context(layer)) paint_context(layer, list);
+    else paint_atomically(layer, page_point(layer), list);
+    for (size_t i = 0; i < clips.size(); i++) list.push_back(EndClip{});
+}
+
+// A stacking context, in CSS 2.1 Appendix E's order: its own background
+// and border, the layers below 0, what's in flow (backgrounds, then
+// what's inline, then outlines), then the layers at 0 or auto in tree
+// order and those above.
+void paint_context(const BlockBox& root, DisplayList& list) {
+    const auto& s = *root.style;
+    bool fixed = s.position == css::Position::Fixed && root.parent;
+    bool sticky = root.sticky.has_value();
+    bool group = s.opacity < 1;
+    if (fixed) list.push_back(BeginFixed{});
+    if (sticky) list.push_back(BeginSticky{*root.sticky});
+    if (group) list.push_back(BeginOpacity{s.opacity});
+
+    Point at = page_point(root);
+    std::vector<const BlockBox*> layers = layout::layers_of(root);
+    auto first_level = std::find_if(layers.begin(), layers.end(),
+                                    [](const BlockBox* b) { return layout::stack_level(*b) >= 0; });
+    paint_own_background(root, at, list);
+    for (auto it = layers.begin(); it != first_level; ++it) paint_layer(**it, root, list);
+    for (Phase phase : {Phase::Background, Phase::Foreground, Phase::Outline})
+        paint_phase(root, at, phase, false, list);
+    for (auto it = first_level; it != layers.end(); ++it) paint_layer(**it, root, list);
+
     if (group) list.push_back(EndOpacity{});
+    if (sticky) list.push_back(EndSticky{});
+    if (fixed) list.push_back(EndFixed{});
 }
 
 const BlockBox* body_box(const BlockBox& root) {
@@ -269,10 +342,11 @@ DisplayList paint_tree(const BlockBox& root, double viewport_width, double viewp
         if (const BlockBox* body = body_box(root)) source = body;
     if (visible(source->style->background_color)) {
         double width = std::max(viewport_width, root.x + root.width + root.margin[css::kRight]);
-        double height = std::max(viewport_height, root.y + root.height + root.margin[css::kBottom]);
+        double height = std::max(viewport_height, layout::document_height(root));
         list.push_back(FillRect{{0, 0, width, height}, source->style->background_color});
     }
-    paint_block(root, {root.x, root.y}, source, list);
+    g_skip_background = source;
+    paint_context(root, list);
     return list;
 }
 

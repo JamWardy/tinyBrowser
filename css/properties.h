@@ -40,7 +40,23 @@ struct Families {
 struct Raw {
     std::vector<ComponentValue> values;
 };
-using Specified = std::variant<Keyword, Length, Percentage, Number, ColorValue, Families, Raw>;
+// calc(), min(), max() or clamp() as written (CSS Values 4 section 10),
+// its types checked: lengths keep their units until computing.
+struct MathNode {
+    enum class Op { Number, Length, Percentage, Sum, Product, Invert, Min, Max };
+    Op op = Op::Number;
+    double value = 0;
+    Unit unit = Unit::Px;
+    std::vector<MathNode> args;
+    explicit MathNode(Op op = Op::Number, double value = 0, Unit unit = Unit::Px, std::vector<MathNode> args = {})
+        : op(op), value(value), unit(unit), args(std::move(args)) {}
+};
+struct Math {
+    std::shared_ptr<const MathNode> node;
+    bool has_percent;
+    bool non_negative;  // the property's range, kept to once computed
+};
+using Specified = std::variant<Keyword, Length, Percentage, Number, ColorValue, Families, Raw, Math>;
 
 // A longhand property, by its place in the property table.
 using PropertyId = int;

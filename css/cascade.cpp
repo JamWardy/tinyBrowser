@@ -179,6 +179,25 @@ int origin_importance(Origin origin, bool important) {
     return important ? 2 : 1;
 }
 
+// The display a box blockified has (CSS Display 3 section 2.7), as
+// absolute and fixed positioning make it (CSS Positioned Layout 3
+// section 2).
+Display blockified(Display d) {
+    switch (d) {
+    case Display::InlineFlex: return Display::Flex;
+    case Display::InlineGrid: return Display::Grid;
+    case Display::InlineTable: return Display::Table;
+    case Display::None:
+    case Display::Block:
+    case Display::ListItem:
+    case Display::Flex:
+    case Display::Grid:
+    case Display::FlowRoot:
+    case Display::Table: return d;
+    default: return Display::Block;
+    }
+}
+
 class Cascade {
 public:
     Cascade(const std::vector<const StyleSheet*>& sheets, double root_font_size, double vw, double vh)
@@ -230,6 +249,9 @@ public:
                 style->border_width[side] = 0;
         if (style->outline_style == OutlineStyle::None) style->outline_width = 0;
         style->has_viewport_units = used_viewport;
+        style->original_display = style->display;
+        if (style->position == Position::Absolute || style->position == Position::Fixed)
+            style->display = blockified(style->display);
         hints_.clear();
         return style;
     }

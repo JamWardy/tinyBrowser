@@ -62,6 +62,10 @@ Breadth resolve_breadth(const css::TrackBreadth& b, std::optional<double> basis)
         if (basis) return {K::Fixed, p->v * *basis / 100};
         return {K::Auto, 0};
     }
+    if (auto* c = std::get_if<css::Calc>(&b)) {
+        if (basis) return {K::Fixed, c->resolve(*basis)};
+        return {K::Auto, 0};
+    }
     if (auto* fr = std::get_if<css::Fr>(&b)) return {K::Fr, fr->v};
     if (std::holds_alternative<css::MinContent>(b)) return {K::MinContent, 0};
     if (std::holds_alternative<css::MaxContent>(b)) return {K::MaxContent, 0};
@@ -302,6 +306,7 @@ public:
     Grid(BlockBox& container, std::optional<double> width, std::optional<double> height)
         : c_(container), s_(*container.style), width_(width), height_(height) {
         for (auto& child : c_.children) {
+            if (child->is_out_of_flow()) continue;
             set_edges(*child, width_.value_or(0));
             items_.push_back({child.get(), child->style});
         }
@@ -309,7 +314,7 @@ public:
                          [](const Item& a, const Item& b) { return a.style->order < b.style->order; });
         auto gap = [](const std::optional<css::LengthPercentage>& g, std::optional<double> basis) {
             if (!g) return 0.0;
-            if (std::holds_alternative<css::Percent>(*g) && !basis) return 0.0;
+            if (css::needs_basis(*g) && !basis) return 0.0;
             return resolve(*g, basis.value_or(0));
         };
         axes_[kColumns].gap = gap(s_.column_gap, width_);

@@ -135,8 +135,26 @@ struct DrawImage [Cpp=paint::DrawImage] {
     int32 image;
 };
 
+struct BeginFixed [Cpp=paint::BeginFixed] {};
+struct EndFixed [Cpp=paint::EndFixed] {};
+
+struct Sticky [Cpp=paint::Sticky] {
+    double start;
+    double end;
+    double? start_inset;
+    double? end_inset;
+    double min_offset;
+    double max_offset;
+};
+
+struct BeginSticky [Cpp=paint::BeginSticky] {
+    Sticky vertical;
+};
+struct EndSticky [Cpp=paint::EndSticky] {};
+
 variant Command [Cpp=paint::Command] {
-    FillRect, DrawBorder, DrawText, BeginOpacity, EndOpacity, BeginClip, EndClip, DrawControl, DrawFocusRing, DrawImage
+    FillRect, DrawBorder, DrawText, BeginOpacity, EndOpacity, BeginClip, EndClip, DrawControl, DrawFocusRing, DrawImage,
+    BeginFixed, EndFixed, BeginSticky, EndSticky
 };
 
 // A decoded image a renderer draws, for the browser to draw with: its

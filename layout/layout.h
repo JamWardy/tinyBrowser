@@ -8,9 +8,49 @@ namespace layout {
 // size and lines, in page coordinates.
 void layout_tree(BlockBox& root, double viewport_width, double viewport_height);
 
+// Each box a box holds: its children, or the atomic inlines and
+// absolutely positioned boxes in its inline content.
+template <typename F>
+void for_each_child(const BlockBox& box, F f) {
+    for (const auto& child : box.children) f(*child);
+    for (const auto& item : box.inline_content) {
+        if (auto* atomic = std::get_if<Atomic>(&item)) f(*atomic->box);
+        if (auto* oof = std::get_if<OutOfFlow>(&item)) f(*oof->box);
+    }
+}
+
+// Stacking (stacking.cpp): whether a box makes a stacking context, and
+// whether it's a layer, painted by its stacking context rather than in
+// flow: positioned, or a stacking context.
+bool creates_stacking_context(const BlockBox& box);
+bool is_layer(const BlockBox& box);
+// Its z-index where that applies, else 0.
+int stack_level(const BlockBox& box);
+// Painted whole where it is in flow, as if it made a stacking context:
+// an inline-block or the like, or a flex or grid item.
+bool paints_atomically(const BlockBox& box);
+// The layers a stacking context paints, by stack level, each level in
+// tree order.
+std::vector<const BlockBox*> layers_of(const BlockBox& context);
+// The box a box's containing block comes from: its parent in flow; for
+// an absolute one, the nearest positioned ancestor; for a fixed one,
+// none, the viewport.
+const BlockBox* containing_box(const BlockBox& box);
+// Whether its overflow clips what's in it to its padding box.
+bool clips(const BlockBox& box);
+
+// The padding boxes that clip a layer painted in a stacking context,
+// outermost first.
+std::vector<paint::Rect> layer_clips(const BlockBox& layer, const BlockBox& context);
+
+// How far down the page can be scrolled to: the bottom of every box that
+// isn't fixed or clipped (CSS Overflow 3's scrollable overflow).
+double document_height(const BlockBox& root);
+
 // The node at a point on the page: the deepest element or text node
 // drawn there, if any.
-const dom::Node* node_at(const BlockBox& root, double x, double y);
+// The window's scroll position and height place fixed and sticky boxes.
+const dom::Node* node_at(const BlockBox& root, double x, double y, double scroll_y, double viewport_height);
 
 // The box an element generates, if it makes a block box.
 const BlockBox* box_for(const BlockBox& root, const dom::Element& element);

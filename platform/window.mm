@@ -101,7 +101,7 @@ static UrlBox* g_url_box = nil;
     CGContextFillRect(context, NSRectToCGRect(dirty));
     CGContextTranslateCTM(context, 0, -scroll_);
     double top = scroll_ + dirty.origin.y;
-    platform::draw(context, g_client->display_list(), top, top + dirty.size.height);
+    platform::draw(context, g_client->display_list(), scroll_, self.bounds.size.height, top, top + dirty.size.height);
 }
 
 - (void)scrollWheel:(NSEvent*)event {

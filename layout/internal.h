@@ -93,6 +93,18 @@ double line_height_of(const css::ComputedStyle& s);
 // From the box's border box top, if it has a line anywhere.
 std::optional<double> first_baseline(const BlockBox& box);
 
+// A width given as min-content, max-content or fit-content, as a border
+// box (CSS Sizing 3 section 3.2), fit-content filling what's available;
+// nullopt for any other value.
+template <typename V>
+std::optional<double> intrinsic_width(const BlockBox& box, const V& v, double available) {
+    if (!css::is_intrinsic(v)) return std::nullopt;
+    Intrinsic in = intrinsic_widths(box, false);
+    if (std::holds_alternative<css::MinContent>(v)) return in.min;
+    if (std::holds_alternative<css::MaxContent>(v)) return in.max;
+    return std::min(std::max(in.min, available), in.max);
+}
+
 void set_edges(BlockBox& box, double cb_width);
 // CSS 2.1 section 10.3.3's widths and margins; with a content width
 // given, only the margins are solved.
@@ -131,6 +143,10 @@ BlockResult layout_table(BlockBox& wrapper, double cb_width, std::optional<doubl
                          const SizeOverride* size);
 // A table wrapper box's border-box widths.
 Intrinsic table_intrinsic_widths(const BlockBox& wrapper);
+
+// Positioning (positioned.cpp), after normal flow: relative and sticky
+// offsets, and absolutely positioned boxes laid out and placed.
+void position_boxes(BlockBox& root, double viewport_width, double viewport_height);
 
 // Grid layout (grid.cpp), likewise.
 double layout_grid(BlockBox& container, double content_width, std::optional<double> content_height);

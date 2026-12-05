@@ -318,11 +318,11 @@ Described in `DESIGN.md`'s [The URL box](DESIGN.md#the-url-box):
 
 - [x] Design it in `DESIGN.md`, after reading CSS Positioned Layout 3,
       CSS 2.1's Appendix E and CSS Values 4's math functions
-- [ ] `position`: `static`, `relative`, `absolute`, `fixed` and
+- [x] `position`: `static`, `relative`, `absolute`, `fixed` and
       `sticky`, with `inset` and its longhands
-- [ ] `z-index` and stacking contexts, in paint order
-- [ ] `calc()`, `min()`, `max()` and `clamp()`, for lengths and numbers
-- [ ] Try it by hand: the shop's toasts, sticky filters and visually
+- [x] `z-index` and stacking contexts, in paint order
+- [x] `calc()`, `min()`, `max()` and `clamp()`, for lengths and numbers
+- [x] Try it by hand: the shop's toasts, sticky filters and visually
       hidden labels
 
 ## Stage 15: dialogs

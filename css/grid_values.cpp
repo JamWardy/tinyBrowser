@@ -38,6 +38,11 @@ bool is_custom_ident(const ComponentValue& v) {
 
 // A track breadth, or nullopt. Flexible ones (fr) only where allowed.
 std::optional<TrackBreadth> breadth(const ComponentValue& v, const LengthResolver& resolve, bool allow_fr) {
+    if (v.function()) {
+        auto lp = resolve(v);
+        if (!lp) return std::nullopt;
+        return std::visit([](auto x) -> TrackBreadth { return x; }, *lp);
+    }
     const Token* t = v.token();
     if (!t) return std::nullopt;
     if (t->is_ident(U"auto")) return Auto{};
@@ -48,14 +53,13 @@ std::optional<TrackBreadth> breadth(const ComponentValue& v, const LengthResolve
         return Fr{t->number};
     }
     if (t->number < 0) return std::nullopt;
-    if (auto lp = resolve(*t)) {
-        if (auto* px = std::get_if<Px>(&*lp)) return *px;
-        return std::get<Percent>(*lp);
-    }
+    if (auto lp = resolve(v)) return std::visit([](auto x) -> TrackBreadth { return x; }, *lp);
     return std::nullopt;
 }
 
-bool is_fixed(const TrackBreadth& b) { return std::holds_alternative<Px>(b) || std::holds_alternative<Percent>(b); }
+bool is_fixed(const TrackBreadth& b) {
+    return std::holds_alternative<Px>(b) || std::holds_alternative<Percent>(b) || std::holds_alternative<Calc>(b);
+}
 
 // <track-size>: a breadth, minmax(), or fit-content().
 std::optional<TrackSize> track_size(const ComponentValue& v, const LengthResolver& resolve) {
@@ -77,13 +81,12 @@ std::optional<TrackSize> track_size(const ComponentValue& v, const LengthResolve
         }
         if (name == U"fit-content") {
             auto args = significant(f->value);
-            if (args.size() != 1 || !args[0]->token()) return std::nullopt;
-            if (args[0]->token()->number < 0) return std::nullopt;
-            auto limit = resolve(*args[0]->token());
+            if (args.size() != 1) return std::nullopt;
+            auto limit = resolve(*args[0]);
             if (!limit) return std::nullopt;
             return TrackSize{Auto{}, MaxContent{}, *limit};
         }
-        return std::nullopt;
+        if (name != U"calc" && name != U"min" && name != U"max" && name != U"clamp") return std::nullopt;
     }
     auto b = breadth(v, resolve, true);
     if (!b) return std::nullopt;

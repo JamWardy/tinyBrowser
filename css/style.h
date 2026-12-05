@@ -33,16 +33,64 @@ struct Auto {
 struct None {
     bool operator==(const None&) const = default;
 };
+// CSS Sizing 3's intrinsic sizes, for widths and grid tracks; as heights
+// they're auto.
+struct MinContent {
+    bool operator==(const MinContent&) const = default;
+};
+struct MaxContent {
+    bool operator==(const MaxContent&) const = default;
+};
+struct FitContent {
+    bool operator==(const FitContent&) const = default;
+};
 
-using LengthPercentage = std::variant<Px, Percent>;
-using LengthPercentageAuto = std::variant<Px, Percent, Auto>;
-using MaxSize = std::variant<Px, Percent, None>;
+// A math function's computed value where it holds a percentage, which
+// only layout can resolve (CSS Values 4 section 10.10): its lengths in
+// pixels, kept as a tree. One without percentages computes to Px.
+struct CalcNode {
+    enum class Op { Value, Sum, Product, Invert, Min, Max };
+    Op op = Op::Value;
+    // A Value: px, plus percent of the basis. Numbers are in px too, as
+    // the types were checked when parsed.
+    double px = 0, percent = 0;
+    std::vector<CalcNode> args;
+    explicit CalcNode(Op op = Op::Value, double px = 0, double percent = 0, std::vector<CalcNode> args = {})
+        : op(op), px(px), percent(percent), args(std::move(args)) {}
+    bool operator==(const CalcNode&) const = default;
+};
+struct Calc {
+    std::shared_ptr<const CalcNode> node;
+    bool non_negative = false;  // the property's range, kept to at use
+    double resolve(double basis) const;
+    bool operator==(const Calc& o) const { return non_negative == o.non_negative && *node == *o.node; }
+};
+
+using LengthPercentage = std::variant<Px, Percent, Calc>;
+
+// A percentage, or a math function holding one: a value layout can
+// only resolve against a size.
+template <typename V>
+bool needs_basis(const V& v) {
+    return std::holds_alternative<Percent>(v) || std::holds_alternative<Calc>(v);
+}
+using LengthPercentageAuto = std::variant<Px, Percent, Auto, Calc, MinContent, MaxContent, FitContent>;
+using MaxSize = std::variant<Px, Percent, None, Calc, MinContent, MaxContent, FitContent>;
+
+// Whether a width is one of the intrinsic size keywords.
+template <typename V>
+bool is_intrinsic(const V& v) {
+    return std::holds_alternative<MinContent>(v) || std::holds_alternative<MaxContent>(v) ||
+           std::holds_alternative<FitContent>(v);
+}
 
 enum class Display {
     None, Block, Inline, InlineBlock, ListItem, Flex, InlineFlex, Grid, InlineGrid, FlowRoot,
     Table, InlineTable, TableRowGroup, TableHeaderGroup, TableFooterGroup, TableRow, TableCell,
     TableColumnGroup, TableColumn, TableCaption,
 };
+// position (CSS Positioned Layout 3).
+enum class Position { Static, Relative, Absolute, Fixed, Sticky };
 enum class BorderStyle { None, Hidden, Solid, Dashed, Dotted, Double, Groove, Ridge, Inset, Outset };
 enum class BoxSizing { ContentBox, BorderBox };
 // outline-style: border-style's values (but hidden) and auto, the
@@ -72,7 +120,7 @@ using LineHeight = std::variant<LineHeightNormal, double /* a number, times the 
 struct FlexBasisContent {
     bool operator==(const FlexBasisContent&) const = default;
 };
-using FlexBasis = std::variant<Px, Percent, Auto, FlexBasisContent>;
+using FlexBasis = std::variant<Px, Percent, Auto, FlexBasisContent, Calc>;
 
 struct FontFamily {
     std::u32string name;
@@ -97,15 +145,9 @@ struct Fr {
     double v;
     bool operator==(const Fr&) const = default;
 };
-struct MinContent {
-    bool operator==(const MinContent&) const = default;
-};
-struct MaxContent {
-    bool operator==(const MaxContent&) const = default;
-};
 // One end of a track's size: a length, a percentage, a share of free
 // space, or sized by what's in it.
-using TrackBreadth = std::variant<Px, Percent, Fr, Auto, MinContent, MaxContent>;
+using TrackBreadth = std::variant<Px, Percent, Fr, Auto, MinContent, MaxContent, Calc>;
 
 // A track's min and max sizing functions, as section 11.2 defines them
 // from what was written: "100px" is both, "1fr" is auto then 1fr,
@@ -198,6 +240,13 @@ struct CustomProperties {
 // them; each initial value is the property's.
 struct ComputedStyle {
     Display display = Display::Inline;
+    // Its display before position blockified it, as Blink's
+    // OriginalDisplay, for an absolutely positioned box's static position.
+    Display original_display = Display::Inline;
+    Position position = Position::Static;
+    // top, right, bottom and left.
+    std::array<LengthPercentageAuto, 4> inset{Auto{}, Auto{}, Auto{}, Auto{}};
+    std::optional<int> z_index;  // nullopt is auto
     Rgba color;
     Rgba background_color{0, 0, 0, 0};
     double opacity = 1;
