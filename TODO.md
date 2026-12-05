@@ -3,26 +3,7 @@
 How it works is in [DESIGN.md](DESIGN.md), by part; its "Stages" table
 lists these stages, which are also `../TODO.md`'s step 6.
 
-```
-tinybrowser/
-  Makefile
-  main.cpp    the URL from the command line, loading pages, and
-              history
-  platform/   the window, input and drawing, on Cocoa, CoreGraphics
-              and CoreText; the only Objective-C++
-  util/       UTF-8, both ways
-  net/        URLs and the HTTP client
-  html/       decoding, the tokeniser and tree construction
-  dom/        the document's nodes
-  css/        parsing, selectors and the cascade
-  forms/      the form elements, their state, validation and
-              submitting
-  editing/    typing in a text control: selection and commands
-  layout/     the fragment tree
-  paint/      the display list
-  js/         the engine, which uses nothing else here
-  bindings/   the DOM's objects for the engine, and the event loop
-```
+The folders are in [README.md](README.md#code-layout).
 
 ## Stage 1: fetch and show text
 
