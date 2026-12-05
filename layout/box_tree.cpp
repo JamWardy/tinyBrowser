@@ -142,6 +142,10 @@ private:
         add_decoration(*box->style, decorations);
         box->decorations = decorations;
 
+        if (is_svg_root(element)) {
+            add_svg_shapes(element, *box);
+            return box;
+        }
         if (auto* image = dynamic_cast<const images::ImageElement*>(&element)) {
             // An image shown has no boxes inside; one that can't be shown
             // has its fallback.
@@ -403,8 +407,9 @@ private:
                 flow.push_back(block_for(*element, decorations, inner_link, number));
             } else if (s.display == Display::InlineBlock || s.display == Display::InlineFlex ||
                        s.display == Display::InlineGrid || s.display == Display::InlineTable ||
-                       dynamic_cast<const images::ImageElement*>(element)) {
-                // An inline img is atomic, replaced or showing its fallback.
+                       dynamic_cast<const images::ImageElement*>(element) || is_svg_root(*element)) {
+                // An inline img or svg is atomic, replaced (or for an img,
+                // showing its fallback).
                 // Decorations don't reach into atomic inlines.
                 auto block = block_for(*element, {}, inner_link);
                 flow.push_back(InlineItem{Atomic{block.get()}});
@@ -645,6 +650,20 @@ private:
             flow.push_back(InlineItem{InlineStart{raw, true}});
             flow.push_back(InlineItem{std::move(run)});
             flow.push_back(InlineItem{InlineEnd{raw, true}});
+        }
+    }
+
+    // The rect and line elements in an svg, in order, through g and
+    // nested svg elements, leaving out those with display none.
+    void add_svg_shapes(const dom::Element& e, BlockBox& box) {
+        for (const dom::Node* child : e.children()) {
+            const dom::Element* c = child->as_element();
+            if (!c || c->ns() != dom::Namespace::Svg) continue;
+            auto it = styles_.find(c);
+            if (it == styles_.end() || it->second->display == Display::None) continue;
+            const std::u32string& n = c->local_name();
+            if (n == U"rect" || n == U"line") box.svg_shapes.push_back({c, it->second.get()});
+            else if (n == U"g" || n == U"svg" || n == U"a") add_svg_shapes(*c, box);
         }
     }
 

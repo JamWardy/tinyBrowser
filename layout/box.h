@@ -128,6 +128,12 @@ struct BlockBox {
     int list_ordinal = 0;                 // a list item's number
     // The icon a broken img's fallback shows, drawn as a control is.
     bool broken_image_icon = false;
+    // An outermost svg's shapes, in order, with their styles (svg.cpp).
+    struct SvgShape {
+        const dom::Element* element;
+        const css::ComputedStyle* style;
+    };
+    std::vector<SvgShape> svg_shapes;
 
     // What it was built in, so a later build can keep it: the
     // decorations and link from its ancestors (DESIGN.md, "Keeping the

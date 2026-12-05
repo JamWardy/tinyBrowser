@@ -1571,6 +1571,57 @@ std::vector<Property> build_table() {
                  },
                  [](ComputedStyle& s, const ComputedStyle& p) { s.appearance = p.appearance; }});
 
+    // SVG's painting (SVG 2 sections 13.2 to 13.5), all inherited: a
+    // paint is none, a colour or currentcolor; a url() paint server,
+    // which isn't drawn here, is its fallback, or none.
+    auto paint = [&](std::u32string name, std::u32string initial, std::optional<Rgba> ComputedStyle::*field) {
+        t.push_back({name, true, initial,
+                     [](Cursor& c) -> std::optional<Specified> {
+                         if (auto k = keywords({U"none", U"context-fill", U"context-stroke"})(c)) return Keyword{U"none"};
+                         const ComponentValue* v = c.peek();
+                         if (v && (v->is(T::Url) || (v->function() && lowered(v->function()->name) == U"url"))) {
+                             c.next();
+                             if (c.at_end() || keywords({U"none"})(c)) return Keyword{U"none"};
+                             return colour(c);
+                         }
+                         return colour(c);
+                     },
+                     [field](const Specified& v, ComputedStyle& s, const ComputeContext&) {
+                         if (auto* k = std::get_if<Keyword>(&v); k && k->name == U"none") s.*field = std::nullopt;
+                         else s.*field = to_colour(v, s);
+                     },
+                     [field](ComputedStyle& s, const ComputedStyle& p) { s.*field = p.*field; }});
+    };
+    paint(U"fill", U"black", &ComputedStyle::fill);
+    paint(U"stroke", U"none", &ComputedStyle::stroke);
+    // A length, a percentage (of the viewport's normalised diagonal), or
+    // a number of user units.
+    t.push_back({U"stroke-width", true, U"1px",
+                 [](Cursor& c) -> std::optional<Specified> {
+                     if (auto n = number(c)) return Length{*n, Unit::Px};
+                     return length_percentage(c);
+                 },
+                 [](const Specified& v, ComputedStyle& s, const ComputeContext& c) { s.stroke_width = to_lp(v, s, c); },
+                 [](ComputedStyle& s, const ComputedStyle& p) { s.stroke_width = p.stroke_width; }});
+    auto opacity = [&](std::u32string name, double ComputedStyle::*field) {
+        t.push_back({name, true, U"1",
+                     [](Cursor& c) -> std::optional<Specified> {
+                         if (auto n = number(c, true, PercentAs::Number)) return Number{*n};
+                         const ComponentValue* v = c.peek();
+                         if (v && v->is(T::Percentage)) {
+                             c.next();
+                             return Number{v->token()->number / 100};
+                         }
+                         return std::nullopt;
+                     },
+                     [field](const Specified& v, ComputedStyle& s, const ComputeContext&) {
+                         s.*field = std::clamp(std::get<Number>(v).value, 0.0, 1.0);
+                     },
+                     [field](ComputedStyle& s, const ComputedStyle& p) { s.*field = p.*field; }});
+    };
+    opacity(U"fill-opacity", &ComputedStyle::fill_opacity);
+    opacity(U"stroke-opacity", &ComputedStyle::stroke_opacity);
+
     // Positioning (CSS Positioned Layout 3 section 2 and 3, and CSS 2.1
     // section 9.9.1's z-index).
     t.push_back({U"position", false, U"static", keywords({U"static", U"relative", U"absolute", U"fixed", U"sticky"}),

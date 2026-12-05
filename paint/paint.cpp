@@ -310,6 +310,54 @@ void paint_image(const BlockBox& box, Point at, DisplayList& list) {
     list.push_back(EndClip{});
 }
 
+// An outermost svg's shapes, in its content box through its viewBox,
+// clipped to the box as the default style sheet's overflow: clip for
+// it does in Chrome: each rect's fill, then its stroke, centred on its
+// edge (SVG 2 sections 13.2 and 13.5); each line's stroke.
+void paint_svg(const BlockBox& box, Point at, DisplayList& list) {
+    if (box.svg_shapes.empty()) return;
+    using css::kBottom, css::kLeft, css::kRight, css::kTop;
+    Rect content{at.x + box.border[kLeft] + box.padding[kLeft], at.y + box.border[kTop] + box.padding[kTop],
+                 box.content_width(),
+                 box.height - box.border[kTop] - box.padding[kTop] - box.border[kBottom] - box.padding[kBottom]};
+    auto m = layout::svg_transform(*box.element, content);
+    if (!m) return;
+    auto viewport = layout::svg_viewport(*box.element, content);
+    auto with = [](css::Rgba c, double opacity) {
+        c.a *= opacity;
+        return c;
+    };
+    list.push_back(BeginClip{content});
+    list.push_back(BeginTransform{*m});
+    for (const auto& shape : box.svg_shapes) {
+        const auto& s = *shape.style;
+        double width = layout::svg_stroke_width(s, viewport);
+        if (shape.element->local_name() == U"rect") {
+            auto r = layout::svg_rect(*shape.element, viewport);
+            if (!r) continue;
+            Radii radii{r->rx, r->rx, r->rx, r->rx};
+            if (s.fill && s.fill->a > 0)
+                list.push_back(FillRect{{r->x, r->y, r->width, r->height}, with(*s.fill, s.fill_opacity), radii});
+            if (s.stroke && s.stroke->a > 0 && width > 0) {
+                css::Rgba c = with(*s.stroke, s.stroke_opacity);
+                Radii outer = radii;
+                for (double& radius : outer) radius = radius > 0 ? radius + width / 2 : 0;
+                list.push_back(DrawBorder{{r->x - width / 2, r->y - width / 2, r->width + width, r->height + width},
+                                          {width, width, width, width},
+                                          {c, c, c, c},
+                                          {css::BorderStyle::Solid, css::BorderStyle::Solid, css::BorderStyle::Solid,
+                                           css::BorderStyle::Solid},
+                                          outer});
+            }
+        } else if (s.stroke && s.stroke->a > 0 && width > 0) {
+            auto l = layout::svg_line(*shape.element, viewport);
+            list.push_back(DrawLine{l.x1, l.y1, l.x2, l.y2, width, with(*s.stroke, s.stroke_opacity)});
+        }
+    }
+    list.push_back(EndTransform{});
+    list.push_back(EndClip{});
+}
+
 // An outline, outside the border box by its offset, drawn after the
 // box's contents (CSS Basic User Interface 4, section 3).
 void paint_outline(const BlockBox& box, Point at, DisplayList& list) {
@@ -366,6 +414,7 @@ void paint_phase(const BlockBox& box, Point at, Phase phase, bool own_background
         if (box.element && box.pseudo == BlockBox::Pseudo::None) {
             paint_control(box, at, list);
             paint_image(box, at, list);
+            paint_svg(box, at, list);
         }
         if (box.broken_image_icon)
             list.push_back(DrawControl{DrawControl::Kind::BrokenImage, {at.x, at.y, box.width, box.height}, false,

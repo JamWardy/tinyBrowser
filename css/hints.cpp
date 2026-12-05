@@ -92,6 +92,24 @@ const dom::Element* enclosing_table(const dom::Element& e) {
 
 std::vector<Declaration> presentational_hints(const dom::Element& e) {
     std::vector<Declaration> hints;
+    if (e.ns() == dom::Namespace::Svg) {
+        // SVG's presentation attributes (SVG 2 section 6.6), at the same
+        // level as HTML's hints; a number alone is in pixels.
+        for (std::u32string_view name : {U"fill", U"stroke", U"stroke-width", U"fill-opacity", U"stroke-opacity"})
+            if (auto v = e.attribute(name)) hints.push_back(declaration(std::u32string(name), *v));
+        bool outermost = e.local_name() == U"svg" && !(e.parent() && e.parent()->as_element() &&
+                                                       e.parent()->as_element()->ns() == dom::Namespace::Svg);
+        if (outermost)
+            for (std::u32string_view name : {U"width", U"height"})
+                if (auto v = e.attribute(name)) {
+                    std::u32string value = *v;
+                    bool number = !value.empty() && std::all_of(value.begin(), value.end(), [](char32_t c) {
+                        return is_digit(c) || c == '.';
+                    });
+                    hints.push_back(declaration(std::u32string(name), number ? value + U"px" : value));
+                }
+        return hints;
+    }
     if (e.ns() != dom::Namespace::Html) return hints;
     const std::u32string& n = e.local_name();
     auto attr = [&](std::u32string_view name) { return e.attribute(name); };

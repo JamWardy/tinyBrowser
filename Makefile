@@ -28,7 +28,7 @@ SRCS = main.cpp \
        bindings/window.cpp bindings/blob.cpp bindings/images.cpp bindings/dialogs.cpp build/bindings/generated.cpp \
        css/tokeniser.cpp css/parser.cpp css/selectors.cpp css/properties.cpp \
        css/cascade.cpp css/media.cpp css/style_engine.cpp css/hints.cpp css/grid_values.cpp \
-       fonts/font_faces.cpp layout/box_tree.cpp layout/layout.cpp layout/flex.cpp layout/grid.cpp layout/table.cpp layout/replaced.cpp layout/hit_test.cpp layout/positioned.cpp layout/stacking.cpp \
+       fonts/font_faces.cpp layout/box_tree.cpp layout/layout.cpp layout/flex.cpp layout/grid.cpp layout/table.cpp layout/replaced.cpp layout/hit_test.cpp layout/positioned.cpp layout/stacking.cpp layout/svg.cpp \
        paint/paint.cpp
 MMSRCS = platform/text.mm platform/draw.mm platform/window.mm platform/image.mm
 

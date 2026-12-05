@@ -348,6 +348,7 @@ const char* default_accept(Destination destination) {
     switch (destination) {
     case Destination::Document: return "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8";
     case Destination::Style: return "text/css,*/*;q=0.1";
+    case Destination::Image: return "image/png,image/svg+xml,image/*;q=0.8,*/*;q=0.5";
     default: return "*/*";
     }
 }

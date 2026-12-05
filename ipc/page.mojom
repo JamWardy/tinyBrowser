@@ -189,9 +189,18 @@ struct BeginTransform [Cpp=paint::BeginTransform] {
 };
 struct EndTransform [Cpp=paint::EndTransform] {};
 
+struct DrawLine [Cpp=paint::DrawLine] {
+    double x1;
+    double y1;
+    double x2;
+    double y2;
+    double width;
+    Colour colour;
+};
+
 variant Command [Cpp=paint::Command] {
     FillRect, DrawBorder, DrawText, BeginOpacity, EndOpacity, BeginClip, EndClip, DrawControl, DrawFocusRing, DrawImage,
-    BeginFixed, EndFixed, BeginSticky, EndSticky, DrawShadow, DrawGradient, BeginTransform, EndTransform
+    BeginFixed, EndFixed, BeginSticky, EndSticky, DrawShadow, DrawGradient, BeginTransform, EndTransform, DrawLine
 };
 
 // A decoded image a renderer draws, for the browser to draw with: its

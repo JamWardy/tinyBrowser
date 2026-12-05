@@ -444,6 +444,12 @@ struct ComputedStyle {
     std::optional<Rgba> accent_color;  // nullopt is auto
     Appearance appearance = Appearance::None;
 
+    // SVG's painting (SVG 2 section 13): nullopt is none.
+    std::optional<Rgba> fill = Rgba{0, 0, 0, 1};
+    std::optional<Rgba> stroke;
+    LengthPercentage stroke_width = Px{1};
+    double fill_opacity = 1, stroke_opacity = 1;
+
     CustomProperties custom;
     // Computed from the viewport's size, as Blink's HasViewportUnits
     // marks it: a new size restyles it.

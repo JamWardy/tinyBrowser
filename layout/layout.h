@@ -44,6 +44,27 @@ std::optional<std::pair<paint::Rect, paint::Radii>> clip_path_of(const BlockBox&
 // and fixed boxes in it.
 inline bool is_transformed(const BlockBox& box) { return !box.style->transform.empty(); }
 
+// SVG (svg.cpp): an outermost svg is a replaced element, its shapes drawn
+// in its content box through its viewBox (SVG 2 section 8.2).
+bool is_svg_root(const dom::Element& e);
+// Its user space to the page, for its content box; nullopt if its
+// viewBox has a size of zero, which draws nothing.
+std::optional<Matrix> svg_transform(const dom::Element& svg, paint::Rect content);
+// The size percentages in it are of: its viewBox's, or its content box's.
+std::pair<double, double> svg_viewport(const dom::Element& svg, paint::Rect content);
+// Its natural ratio, from its viewBox.
+std::optional<double> svg_ratio(const dom::Element& svg);
+struct SvgRect {
+    double x, y, width, height, rx, ry;
+};
+struct SvgLine {
+    double x1, y1, x2, y2;
+};
+// A rect's geometry, nullopt if it isn't drawn; a line's.
+std::optional<SvgRect> svg_rect(const dom::Element& rect, std::pair<double, double> viewport);
+SvgLine svg_line(const dom::Element& line, std::pair<double, double> viewport);
+double svg_stroke_width(const css::ComputedStyle& s, std::pair<double, double> viewport);
+
 // The box a box's containing block comes from: its parent in flow; for
 // an absolute one, the nearest positioned or transformed ancestor; for a
 // fixed one, the nearest transformed one, or none, the viewport.

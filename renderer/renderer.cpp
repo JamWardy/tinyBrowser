@@ -394,15 +394,29 @@ private:
     }
 
     // The nearest title attribute's text, an empty one meaning none
-    // (HTML 3.2.6.1).
+    // (HTML 3.2.6.1); for an SVG element, its first title child's text
+    // (SVG 2 section 5.7).
     void update_tooltip(dom::Element* target) {
         std::u16string text;
         bool found = false;
-        for (dom::Element* e = target; e && !found; e = flat_parent(*e))
-            if (auto title = e->attribute(U"title")) {
-                text = u16(*title);
-                found = true;
+        for (dom::Element* e = target; e && !found; e = flat_parent(*e)) {
+            if (e->ns() == dom::Namespace::Html) {
+                if (auto title = e->attribute(U"title")) {
+                    text = u16(*title);
+                    found = true;
+                }
+            } else if (e->ns() == dom::Namespace::Svg) {
+                for (dom::Node* c : e->children())
+                    if (dom::Element* t = c->as_element(); t && t->ns() == dom::Namespace::Svg && t->local_name() == U"title") {
+                        std::u32string s;
+                        for (dom::Node* n : t->children())
+                            if (n->type() == dom::Node::Type::Text) s += static_cast<dom::Text*>(n)->data;
+                        text = u16(s);
+                        found = true;
+                        break;
+                    }
             }
+        }
         if (text == tooltip_) return;
         tooltip_ = text;
         host_.SetTooltip(text);

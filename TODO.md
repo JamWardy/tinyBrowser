@@ -389,11 +389,11 @@ Described in `DESIGN.md`'s [The URL box](DESIGN.md#the-url-box):
 ## Stage 20: SVG
 
 - [x] Design it in `DESIGN.md`, after reading SVG 2
-- [ ] `<svg>` as a replaced element, with `viewBox` and
+- [x] `<svg>` as a replaced element, with `viewBox` and
       `preserveAspectRatio`
-- [ ] `<rect>` and `<line>`, with `fill` and `stroke` from attributes and CSS,
+- [x] `<rect>` and `<line>`, with `fill` and `stroke` from attributes and CSS,
       and `<title>` tooltips
-- [ ] Try it by hand: the sales chart on Your listings
+- [x] Try it by hand: the sales chart on Your listings
 
 ## Stage 21: files and drag and drop
 

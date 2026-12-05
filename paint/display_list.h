@@ -77,6 +77,12 @@ struct DrawGradient {
     std::vector<GradientStop> stops;
 };
 
+// A straight line of a width, with butt ends: an SVG line's stroke.
+struct DrawLine {
+    double x1, y1, x2, y2, width;
+    Colour colour;
+};
+
 // What's drawn between these is transformed by the matrix: x' = a x + c
 // y + e, y' = b x + d y + f.
 struct BeginTransform {
@@ -160,7 +166,7 @@ struct EndSticky {};
 
 using Command = std::variant<FillRect, DrawBorder, DrawText, BeginOpacity, EndOpacity, BeginClip, EndClip, DrawControl,
                              DrawFocusRing, DrawImage, BeginFixed, EndFixed, BeginSticky, EndSticky, DrawShadow,
-                             DrawGradient, BeginTransform, EndTransform>;
+                             DrawGradient, BeginTransform, EndTransform, DrawLine>;
 using DisplayList = std::vector<Command>;
 
 }  // namespace paint

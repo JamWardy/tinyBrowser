@@ -27,6 +27,43 @@ bool in_clip(const std::vector<paint::Rect>& clips, double x, double y) {
     return true;
 }
 
+// The svg shape at a point, the last drawn first, by SVG 2's
+// visiblePainted (section 15.6): a rect's inside where it's filled, a
+// rect's or line's stroke where it's stroked.
+const dom::Node* hit_svg(const BlockBox& box, double ax, double ay, double x, double y) {
+    paint::Rect content{ax + box.border[kLeft] + box.padding[kLeft], ay + box.border[kTop] + box.padding[kTop],
+                        box.content_width(),
+                        box.height - box.border[kTop] - box.padding[kTop] - box.border[kBottom] - box.padding[kBottom]};
+    if (!inside(x, y, content.x, content.y, content.width, content.height)) return nullptr;
+    auto m = svg_transform(*box.element, content);
+    auto inv = m ? inverse(*m) : std::nullopt;
+    if (!inv) return nullptr;
+    double ux = (*inv)[0] * x + (*inv)[2] * y + (*inv)[4], uy = (*inv)[1] * x + (*inv)[3] * y + (*inv)[5];
+    auto viewport = svg_viewport(*box.element, content);
+    for (auto it = box.svg_shapes.rbegin(); it != box.svg_shapes.rend(); ++it) {
+        const auto& s = *it->style;
+        if (s.pointer_events == css::PointerEvents::None) continue;
+        double half = s.stroke ? svg_stroke_width(s, viewport) / 2 : 0;
+        if (it->element->local_name() == U"rect") {
+            auto r = svg_rect(*it->element, viewport);
+            if (!r) continue;
+            bool in = ux >= r->x && ux < r->x + r->width && uy >= r->y && uy < r->y + r->height;
+            bool on_stroke = half > 0 && ux >= r->x - half && ux < r->x + r->width + half && uy >= r->y - half &&
+                             uy < r->y + r->height + half &&
+                             !(ux >= r->x + half && ux < r->x + r->width - half && uy >= r->y + half &&
+                               uy < r->y + r->height - half);
+            if ((in && s.fill) || on_stroke) return it->element;
+        } else if (half > 0) {
+            auto l = svg_line(*it->element, viewport);
+            double dx = l.x2 - l.x1, dy = l.y2 - l.y1, length2 = dx * dx + dy * dy;
+            double t = length2 > 0 ? std::clamp(((ux - l.x1) * dx + (uy - l.y1) * dy) / length2, 0.0, 1.0) : 0;
+            double px = l.x1 + t * dx - ux, py = l.y1 + t * dy - uy;
+            if (px * px + py * py <= half * half) return it->element;
+        }
+    }
+    return nullptr;
+}
+
 // What's in flow in a box, front first, the layers in it left to their
 // stacking context; at is its border box's top left.
 const dom::Node* hit_flow(const BlockBox& box, double ax, double ay, double x, double y, bool own) {
@@ -53,6 +90,8 @@ const dom::Node* hit_flow(const BlockBox& box, double ax, double ay, double x, d
                 f.run->style->pointer_events == css::PointerEvents::Auto)
                 return f.run->node;
     }
+    if (!box.svg_shapes.empty())
+        if (const dom::Node* n = hit_svg(box, ax, ay, x, y)) return n;
     if (hit_self && inside(x, y, ax, ay, box.width, box.height)) return box.element;
     return nullptr;
 }

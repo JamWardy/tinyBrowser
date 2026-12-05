@@ -472,6 +472,17 @@ void draw(CGContextRef context, const paint::DisplayList& list, double scroll, d
             draw_shadow(context, *s);
             continue;
         }
+        if (auto* l = std::get_if<paint::DrawLine>(&command)) {
+            CGContextSaveGState(context);
+            set_stroke(context, l->colour);
+            CGContextSetLineWidth(context, l->width);
+            CGContextSetLineCap(context, kCGLineCapButt);
+            CGContextMoveToPoint(context, l->x1, l->y1);
+            CGContextAddLineToPoint(context, l->x2, l->y2);
+            CGContextStrokePath(context);
+            CGContextRestoreGState(context);
+            continue;
+        }
         if (auto* g = std::get_if<paint::DrawGradient>(&command)) {
             if (g->clip.y > bottom || g->clip.y + g->clip.height < top) continue;
             draw_gradient(context, *g);
