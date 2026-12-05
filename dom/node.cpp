@@ -12,20 +12,54 @@ Node* Node::previous_sibling() const {
     return it == siblings.begin() ? nullptr : *(it - 1);
 }
 
+namespace {
+
+ChangeObserver* observer_for(const Node& node) {
+    ChangeObserver* o = node.document().change_observer;
+    return o && node.is_connected() ? o : nullptr;
+}
+
+}  // namespace
+
 void Node::insert_before(Node* child, Node* before) {
     assert(!child->parent_);
     auto at = before ? std::find(children_.begin(), children_.end(), before) : children_.end();
     children_.insert(at, child);
     child->parent_ = this;
+    if (ChangeObserver* o = observer_for(*this)) o->child_inserted(*this, *child);
     children_changed();
 }
 
 void Node::remove_child(Node* child) {
     auto it = std::find(children_.begin(), children_.end(), child);
     assert(it != children_.end());
+    ChangeObserver* o = observer_for(*this);
     children_.erase(it);
     child->parent_ = nullptr;
+    if (o) o->child_removed(*this);
     children_changed();
+}
+
+void Text::set_data(std::u32string d) {
+    data = std::move(d);
+    if (ChangeObserver* o = observer_for(*this)) o->text_changed(*this);
+    if (parent()) parent()->children_changed();
+}
+
+Node* Node::flat_parent() const {
+    if (type_ == Type::ShadowRoot) return static_cast<const ShadowRoot*>(this)->host();
+    return parent_;
+}
+
+void Node::set_needs_style_recalc(StyleChange change) {
+    if (change > style_change) style_change = change;
+    for (Node* n = flat_parent(); n && !n->child_needs_style_recalc; n = n->flat_parent())
+        n->child_needs_style_recalc = true;
+}
+
+void Node::set_needs_reattach() {
+    needs_reattach = true;
+    for (Node* n = flat_parent(); n && !n->child_needs_reattach; n = n->flat_parent()) n->child_needs_reattach = true;
 }
 
 void Node::adopt(Document* document) {
@@ -48,21 +82,24 @@ EventTarget* Node::event_parent() {
 }
 
 void Element::set_attribute(const std::u32string& name, const std::u32string& value) {
-    bool found = false;
+    std::optional<std::u32string> old;
     for (auto& a : attributes_)
         if (a.ns == Namespace::None && a.local_name == name) {
+            old = a.value;
             a.value = value;
-            found = true;
             break;
         }
-    if (!found) attributes_.push_back({Namespace::None, U"", name, value});
+    if (!old) attributes_.push_back({Namespace::None, U"", name, value});
+    if (ChangeObserver* o = observer_for(*this)) o->attribute_changed(*this, name, old);
     attribute_changed(name);
 }
 
 void Element::remove_attribute(const std::u32string& name) {
-    auto before = attributes_.size();
+    auto old = attribute(name);
+    if (!old) return;
     std::erase_if(attributes_, [&](const Attribute& a) { return a.ns == Namespace::None && a.local_name == name; });
-    if (attributes_.size() != before) attribute_changed(name);
+    if (ChangeObserver* o = observer_for(*this)) o->attribute_changed(*this, name, old);
+    attribute_changed(name);
 }
 
 bool Node::is_inclusive_ancestor_of(const Node* node) const {

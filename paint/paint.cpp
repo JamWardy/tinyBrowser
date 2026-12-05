@@ -5,6 +5,7 @@
 #include "paint/paint.h"
 
 #include <algorithm>
+#include <cmath>
 
 #include "forms/elements.h"
 #include "images/image_element.h"
@@ -16,6 +17,11 @@ namespace paint {
 namespace {
 
 using layout::BlockBox;
+
+// A box's border box's top left on the page, added up on the way down.
+struct Point {
+    double x, y;
+};
 
 Radii radii_of(const css::ComputedStyle& s, double width, double height) {
     Radii r;
@@ -38,16 +44,16 @@ void paint_background_and_border(const css::ComputedStyle& s, Rect rect, std::ar
         list.push_back(DrawBorder{rect, widths, s.border_color, s.border_style, radii});
 }
 
-void paint_decorations(const layout::TextFragment& f, double baseline, DisplayList& list) {
+void paint_decorations(const layout::TextFragment& f, double x, double baseline, DisplayList& list) {
     const auto& m = platform::font_metrics(f.font);
     for (const auto& d : f.run->decorations) {
         double thickness = std::max(1.0, m.underline_thickness);
         if (d.lines & css::kUnderline)
-            list.push_back(FillRect{{f.x, baseline + m.underline_position, f.width, thickness}, d.colour});
+            list.push_back(FillRect{{x, baseline + m.underline_position, f.width, thickness}, d.colour});
         if (d.lines & css::kOverline)
-            list.push_back(FillRect{{f.x, baseline - m.ascent, f.width, thickness}, d.colour});
+            list.push_back(FillRect{{x, baseline - m.ascent, f.width, thickness}, d.colour});
         if (d.lines & css::kLineThrough)
-            list.push_back(FillRect{{f.x, baseline - m.x_height / 2, f.width, thickness}, d.colour});
+            list.push_back(FillRect{{x, baseline - m.x_height / 2, f.width, thickness}, d.colour});
     }
 }
 
@@ -55,11 +61,11 @@ void paint_decorations(const layout::TextFragment& f, double baseline, DisplayLi
 // and row beneath its own, then its border, which in collapsed-borders
 // mode is drawn at twice its used width on the table's edge (CSS Tables
 // 3 sections 5.3.2 and 5.3.3.1).
-void paint_cell(const BlockBox& box, DisplayList& list) {
-    const auto& paint = *box.cell_paint;
+void paint_cell(const BlockBox& box, Point at, DisplayList& list) {
+    const auto& paint = *box.table_part<BlockBox::TableCell>()->paint;
     if (paint.hidden_empty) return;
     const auto& s = *box.style;
-    Rect rect{box.x, box.y, box.width, box.height};
+    Rect rect{at.x, at.y, box.width, box.height};
     if (!paint.collapsed) {
         for (const auto& layer : paint.layers)
             if (visible(layer)) list.push_back(FillRect{rect, layer, radii_of(s, rect.width, rect.height)});
@@ -89,10 +95,10 @@ const EditingPaint* g_editing = nullptr;
 
 // What the theme draws for a control: a checkbox or radio in its
 // content box, or a select's arrow in its end padding.
-void paint_control(const BlockBox& box, DisplayList& list) {
+void paint_control(const BlockBox& box, Point at, DisplayList& list) {
     using Kind = DrawControl::Kind;
-    Rect content{box.x + box.border[css::kLeft] + box.padding[css::kLeft],
-                 box.y + box.border[css::kTop] + box.padding[css::kTop], box.content_width(),
+    Rect content{at.x + box.border[css::kLeft] + box.padding[css::kLeft],
+                 at.y + box.border[css::kTop] + box.padding[css::kTop], box.content_width(),
                  box.height - box.border[css::kTop] - box.padding[css::kTop] - box.border[css::kBottom] -
                      box.padding[css::kBottom]};
     bool disabled = forms::is_disabled(*box.element);
@@ -111,13 +117,13 @@ void paint_control(const BlockBox& box, DisplayList& list) {
 // An img's image, sized by object-fit in its content box and centred
 // there (object-position's initial 50% 50%), clipped to the content
 // box's curve (CSS Images 3 section 4.5, CSS Backgrounds 3 section 5.3).
-void paint_image(const BlockBox& box, DisplayList& list) {
+void paint_image(const BlockBox& box, Point at, DisplayList& list) {
     auto* image = dynamic_cast<const images::ImageElement*>(box.element);
     const images::Decoded* decoded = image && image->potentially_available() ? image->decoded() : nullptr;
     if (!decoded) return;
     const auto& s = *box.style;
     using css::kBottom, css::kLeft, css::kRight, css::kTop;
-    Rect content{box.x + box.border[kLeft] + box.padding[kLeft], box.y + box.border[kTop] + box.padding[kTop],
+    Rect content{at.x + box.border[kLeft] + box.padding[kLeft], at.y + box.border[kTop] + box.padding[kTop],
                  box.content_width(),
                  box.height - box.border[kTop] - box.padding[kTop] - box.border[kBottom] - box.padding[kBottom]};
     double nw = decoded->image().width, nh = decoded->image().height;
@@ -154,18 +160,18 @@ void paint_image(const BlockBox& box, DisplayList& list) {
 
 // An outline, outside the border box by its offset, drawn after the
 // box's contents (CSS Basic User Interface 4, section 3).
-void paint_outline(const BlockBox& box, DisplayList& list) {
+void paint_outline(const BlockBox& box, Point at, DisplayList& list) {
     const auto& s = *box.style;
     if (s.outline_style == css::OutlineStyle::None || s.outline_width <= 0) return;
     double out = s.outline_offset;
     if (s.outline_style == css::OutlineStyle::Auto) {
         Radii radii = radii_of(s, box.width, box.height);
         for (double& r : radii) r = r > 0 ? r + out : 0;
-        list.push_back(DrawFocusRing{{box.x - out, box.y - out, box.width + 2 * out, box.height + 2 * out}, radii});
+        list.push_back(DrawFocusRing{{at.x - out, at.y - out, box.width + 2 * out, box.height + 2 * out}, radii});
         return;
     }
     double w = s.outline_width;
-    Rect rect{box.x - out - w, box.y - out - w, box.width + 2 * (out + w), box.height + 2 * (out + w)};
+    Rect rect{at.x - out - w, at.y - out - w, box.width + 2 * (out + w), box.height + 2 * (out + w)};
     static const css::BorderStyle styles[] = {
         css::BorderStyle::None,   css::BorderStyle::Solid, css::BorderStyle::Solid, css::BorderStyle::Dashed,
         css::BorderStyle::Dotted, css::BorderStyle::Double, css::BorderStyle::Groove, css::BorderStyle::Ridge,
@@ -179,39 +185,40 @@ bool clips(const css::ComputedStyle& s) {
     return s.overflow_x != css::Overflow::Visible || s.overflow_y != css::Overflow::Visible;
 }
 
-void paint_block(const BlockBox& box, const BlockBox* skip_background, DisplayList& list) {
+void paint_block(const BlockBox& box, Point at, const BlockBox* skip_background, DisplayList& list) {
     const auto& s = *box.style;
     bool group = s.opacity < 1;
     if (group) list.push_back(BeginOpacity{s.opacity});
 
-    using Role = BlockBox::TableRole;
-    if (box.cell_paint) {
-        paint_cell(box, list);
-    } else if (!box.is_anonymous() && box.table_role != Role::Row && box.table_role != Role::RowGroup) {
+    if (auto* cell = box.table_part<BlockBox::TableCell>(); cell && cell->paint) {
+        paint_cell(box, at, list);
+    } else if (!box.is_anonymous() && !box.table_part<BlockBox::TableRow>() &&
+               !box.table_part<BlockBox::TableRowGroup>()) {
         // Rows and row groups paint nothing of their own: their cells
         // paint their backgrounds (CSS Tables 3 section 5.3.2).
-        paint_background_and_border(s, {box.x, box.y, box.width, box.height}, box.border, &box != skip_background,
+        paint_background_and_border(s, {at.x, at.y, box.width, box.height}, box.border, &box != skip_background,
                                     list);
     }
     if (box.element) {
-        paint_control(box, list);
-        paint_image(box, list);
+        paint_control(box, at, list);
+        paint_image(box, at, list);
     }
     if (box.broken_image_icon)
-        list.push_back(DrawControl{DrawControl::Kind::BrokenImage, {box.x, box.y, box.width, box.height}, false, false,
+        list.push_back(DrawControl{DrawControl::Kind::BrokenImage, {at.x, at.y, box.width, box.height}, false, false,
                                    s.color});
     if (box.marker)
-        list.push_back(DrawText{box.marker->x, box.marker->baseline, box.marker->text, box.marker->font,
-                                box.marker->colour});
+        list.push_back(DrawText{at.x + box.marker->x, at.y + box.marker->baseline, box.marker->text,
+                                box.marker->font, box.marker->colour});
 
     // Overflow clips at the padding box.
     bool clip = clips(s);
     if (clip)
-        list.push_back(BeginClip{{box.x + box.border[css::kLeft], box.y + box.border[css::kTop],
+        list.push_back(BeginClip{{at.x + box.border[css::kLeft], at.y + box.border[css::kTop],
                                   box.width - box.border[css::kLeft] - box.border[css::kRight],
                                   box.height - box.border[css::kTop] - box.border[css::kBottom]}});
 
-    for (const auto& child : box.children) paint_block(*child, skip_background, list);
+    for (const auto& child : box.children)
+        paint_block(*child, {at.x + child->x, at.y + child->y}, skip_background, list);
 
     // The selection's highlight goes behind the text.
     bool editing = g_editing && g_editing->editor == &box;
@@ -223,21 +230,23 @@ void paint_block(const BlockBox& box, const BlockBox* skip_background, DisplayLi
         std::array<double, 4> widths = piece.box->style->border_width;
         if (!piece.start_edge) widths[css::kLeft] = 0;
         if (!piece.end_edge) widths[css::kRight] = 0;
-        paint_background_and_border(*piece.box->style, piece.rect, widths, true, list);
+        Rect rect{at.x + piece.rect.x, at.y + piece.rect.y, piece.rect.width, piece.rect.height};
+        paint_background_and_border(*piece.box->style, rect, widths, true, list);
     }
     for (const auto& line : box.lines) {
         for (const auto& f : line.fragments) {
-            list.push_back(DrawText{f.x, line.baseline, f.text, f.font, f.run->style->color});
-            paint_decorations(f, line.baseline, list);
+            list.push_back(DrawText{at.x + f.x, at.y + line.baseline, f.text, f.font, f.run->style->color});
+            paint_decorations(f, at.x + f.x, at.y + line.baseline, list);
         }
-        for (const BlockBox* atomic : line.atomics) paint_block(*atomic, skip_background, list);
+        for (const BlockBox* atomic : line.atomics)
+            paint_block(*atomic, {at.x + atomic->x, at.y + atomic->y}, skip_background, list);
     }
     if (editing && g_editing->start == g_editing->end && g_editing->caret_on) {
         layout::CaretRect caret = layout::caret_rect(box, g_editing->start);
         list.push_back(FillRect{{caret.x, caret.y, 1, caret.height}, s.color});
     }
     if (clip) list.push_back(EndClip{});
-    paint_outline(box, list);
+    paint_outline(box, at, list);
     if (group) list.push_back(EndOpacity{});
 }
 
@@ -263,7 +272,7 @@ DisplayList paint_tree(const BlockBox& root, double viewport_width, double viewp
         double height = std::max(viewport_height, root.y + root.height + root.margin[css::kBottom]);
         list.push_back(FillRect{{0, 0, width, height}, source->style->background_color});
     }
-    paint_block(root, source, list);
+    paint_block(root, {root.x, root.y}, source, list);
     return list;
 }
 

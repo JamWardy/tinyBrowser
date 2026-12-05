@@ -48,6 +48,7 @@ struct Token {
     bool is(Type t) const { return type == t; }
     bool is_delim(char32_t c) const { return type == Type::Delim && value.size() == 1 && value[0] == c; }
     bool is_ident(std::u32string_view name) const;  // ignoring ASCII case
+    bool operator==(const Token&) const = default;
 };
 
 // The CSS Syntax spec's tokeniser, over a whole style sheet's text,

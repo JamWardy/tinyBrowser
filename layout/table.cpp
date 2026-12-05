@@ -20,7 +20,6 @@ using css::kBottom;
 using css::kLeft;
 using css::kRight;
 using css::kTop;
-using Role = BlockBox::TableRole;
 constexpr double kInfinity = std::numeric_limits<double>::infinity();
 
 // ---- Attributes of HTML table elements ---------------------------------
@@ -209,7 +208,8 @@ public:
         // 3.11: captions above and below the grid, inside the wrapper.
         double top = 0;
         for (auto& child : wrapper_.children) {
-            if (child->table_role != Role::Caption || child->style->caption_side != css::CaptionSide::Top) continue;
+            if (!child->table_part<BlockBox::TableCaption>() || child->style->caption_side != css::CaptionSide::Top)
+                continue;
             top += place_caption(*child, width, top);
         }
         grid_.x = 0;
@@ -218,7 +218,7 @@ public:
         grid_.height = grid_height;
         double bottom = top + grid_height;
         for (auto& child : wrapper_.children)
-            if (child->table_role == Role::Caption && child->style->caption_side == css::CaptionSide::Bottom)
+            if (child->table_part<BlockBox::TableCaption>() && child->style->caption_side == css::CaptionSide::Bottom)
                 bottom += place_caption(*child, width, bottom);
 
         // The wrapper: as wide as the grid, its margins solved as a
@@ -248,8 +248,8 @@ private:
 
     void form_grid() {
         // Columns from columns and column groups.
-        for (auto& b : grid_.table_columns) {
-            if (b->table_role == Role::ColumnGroup) {
+        for (auto& b : grid_.table_part<BlockBox::TableGrid>()->columns) {
+            if (b->table_part<BlockBox::TableColumnGroup>()) {
                 if (!b->children.empty()) {
                     for (auto& col : b->children) {
                         long span = span_of(*col, U"col", U"span", 1, 1000);
@@ -282,7 +282,7 @@ private:
         if (footer) order.push_back(footer);
 
         for (BlockBox* b : order) {
-            if (b->table_role == Role::Row) {
+            if (b->table_part<BlockBox::TableRow>()) {
                 process_row(*b, nullptr);
                 continue;
             }
@@ -412,8 +412,9 @@ private:
         // Each cell's borders become its own style's copy, to change,
         // made from the style it started with.
         auto fresh_style = [](BlockBox& b) {
-            if (!b.table_saved_style) b.table_saved_style = std::make_unique<css::ComputedStyle>(*b.style);
-            b.own_style = std::make_unique<css::ComputedStyle>(*b.table_saved_style);
+            auto& saved = b.table_part<BlockBox::TableCell>()->saved_style;
+            if (!saved) saved = std::make_unique<css::ComputedStyle>(*b.style);
+            b.own_style = std::make_unique<css::ComputedStyle>(*saved);
             b.style = b.own_style.get();
         };
         for (Cell& c : cells_) fresh_style(*c.box);
@@ -513,9 +514,9 @@ private:
                 s.border_radius[side] = css::Px{0};
                 if (on_edge[side] && drawn) table_width[side] = std::max(table_width[side], b.width / 2);
             }
-            c.box->cell_paint = BlockBox::CellPaint{};
-            c.box->cell_paint->collapsed = true;
-            c.box->cell_paint->table_edge = on_edge;
+            auto& paint = c.box->table_part<BlockBox::TableCell>()->paint.emplace();
+            paint.collapsed = true;
+            paint.table_edge = on_edge;
         }
         auto& ts = *grid_.own_style;
         ts = table_style;
@@ -552,7 +553,7 @@ private:
     double caption_min_width() {
         double most = 0;
         for (auto& child : wrapper_.children) {
-            if (child->table_role != Role::Caption) continue;
+            if (!child->table_part<BlockBox::TableCaption>()) continue;
             double margins = 0;
             for (int side : {kLeft, kRight})
                 if (auto* px = std::get_if<css::Px>(&child->style->margin[side])) margins += px->v;
@@ -834,8 +835,9 @@ private:
     // The grid box's style before collapsing changed it, kept so the
     // table's own border takes part in harmonising afresh each time.
     const css::ComputedStyle& table_style_before_collapse() {
-        if (!grid_.table_saved_style) grid_.table_saved_style = std::make_unique<css::ComputedStyle>(*grid_.style);
-        return *grid_.table_saved_style;
+        auto& saved = grid_.table_part<BlockBox::TableGrid>()->saved_style;
+        if (!saved) saved = std::make_unique<css::ComputedStyle>(*grid_.style);
+        return *saved;
     }
 
     void lay_out_rows() {
@@ -960,8 +962,9 @@ private:
 
             // What painting the cell needs: the backgrounds beneath it,
             // and whether it's an empty one to hide.
-            if (!c.box->cell_paint) c.box->cell_paint = BlockBox::CellPaint{};
-            auto& paint = *c.box->cell_paint;
+            auto& cell_paint = c.box->table_part<BlockBox::TableCell>()->paint;
+            if (!cell_paint) cell_paint.emplace();
+            auto& paint = *cell_paint;
             paint.layers.clear();
             const Column& col = columns_[c.column];
             const Row& row = rows_[c.row];

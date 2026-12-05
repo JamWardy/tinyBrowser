@@ -34,6 +34,44 @@ struct SizeOverride {
     std::optional<double> width, height;
     // The height property ignored, as a table cell's first pass is.
     bool ignore_height = false;
+    bool operator==(const SizeOverride&) const = default;
+};
+
+// The layout cache (DESIGN.md, "The layout cache"): a box's results by
+// the inputs it was laid out with, as LayoutNG keeps LayoutResults by
+// their ConstraintSpace.
+struct LayoutKey {
+    double cb_width;
+    std::optional<double> cb_height;
+    bool new_context;
+    std::optional<SizeOverride> size;
+    bool operator==(const LayoutKey&) const = default;
+};
+// Where a box put one it places, and the inputs that one was laid out
+// with.
+struct Placement {
+    BlockBox* box;
+    double x, y;
+    std::optional<LayoutKey> key;
+};
+struct LayoutEntry {
+    LayoutKey key;
+    BlockResult result;
+    double width, height;
+    Edges margin, border, padding;
+    std::vector<Line> lines;
+    std::vector<InlinePiece> inline_pieces;
+    std::optional<Marker> marker;
+    std::optional<double> own_baseline;
+    std::vector<Placement> placed;
+};
+struct LayoutCache {
+    // Most recent first.
+    std::vector<LayoutEntry> entries;
+    // What the box's fields hold now, and with which result.
+    std::optional<LayoutKey> current;
+    BlockResult current_result;
+    std::optional<std::pair<double, double>> intrinsic[2];  // by use_width: min and max
 };
 
 // Lays a block out, its children placed relative to its border box.

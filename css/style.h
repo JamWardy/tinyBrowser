@@ -3,6 +3,7 @@
 #include <array>
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <variant>
@@ -20,12 +21,18 @@ struct Rgba {
 
 struct Px {
     double v;
+    bool operator==(const Px&) const = default;
 };
 struct Percent {
     double v;
+    bool operator==(const Percent&) const = default;
 };
-struct Auto {};
-struct None {};
+struct Auto {
+    bool operator==(const Auto&) const = default;
+};
+struct None {
+    bool operator==(const None&) const = default;
+};
 
 using LengthPercentage = std::variant<Px, Percent>;
 using LengthPercentageAuto = std::variant<Px, Percent, Auto>;
@@ -57,15 +64,20 @@ enum class Alignment {
     SpaceBetween, SpaceAround, SpaceEvenly,
 };
 
-struct LineHeightNormal {};
+struct LineHeightNormal {
+    bool operator==(const LineHeightNormal&) const = default;
+};
 using LineHeight = std::variant<LineHeightNormal, double /* a number, times the font size */, Px>;
 
-struct FlexBasisContent {};
+struct FlexBasisContent {
+    bool operator==(const FlexBasisContent&) const = default;
+};
 using FlexBasis = std::variant<Px, Percent, Auto, FlexBasisContent>;
 
 struct FontFamily {
     std::u32string name;
     bool generic = false;  // serif, sans-serif and the like, not a quoted name
+    bool operator==(const FontFamily&) const = default;
 };
 
 enum TextDecorationLine : unsigned { kUnderline = 1, kOverline = 2, kLineThrough = 4 };
@@ -83,9 +95,14 @@ enum class VerticalAlign { Baseline, Top, Middle, Bottom };
 
 struct Fr {
     double v;
+    bool operator==(const Fr&) const = default;
 };
-struct MinContent {};
-struct MaxContent {};
+struct MinContent {
+    bool operator==(const MinContent&) const = default;
+};
+struct MaxContent {
+    bool operator==(const MaxContent&) const = default;
+};
 // One end of a track's size: a length, a percentage, a share of free
 // space, or sized by what's in it.
 using TrackBreadth = std::variant<Px, Percent, Fr, Auto, MinContent, MaxContent>;
@@ -98,6 +115,7 @@ struct TrackSize {
     TrackBreadth min = Auto{};
     TrackBreadth max = Auto{};
     std::optional<LengthPercentage> fit_content;
+    bool operator==(const TrackSize&) const = default;
 };
 
 using LineNames = std::vector<std::u32string>;
@@ -108,6 +126,7 @@ struct AutoRepeat {
     size_t before_track;   // where it goes among the other tracks
     std::vector<TrackSize> tracks;
     std::vector<LineNames> names;  // one more than tracks
+    bool operator==(const AutoRepeat&) const = default;
 };
 
 // A track list, other repeat()s expanded: names[i] are the names of the
@@ -117,26 +136,33 @@ struct TrackList {
     std::vector<TrackSize> tracks;
     std::vector<LineNames> names{{}};
     std::optional<AutoRepeat> auto_repeat;
+    bool operator==(const TrackList&) const = default;
 };
 
 struct GridArea {
     int row_start, row_end, column_start, column_end;  // line indexes from 0
+    bool operator==(const GridArea&) const = default;
 };
 struct GridAreas {
     int rows = 0, columns = 0;
     std::map<std::u32string, GridArea> areas;
+    bool operator==(const GridAreas&) const = default;
 };
 
 // A grid-row-start and the like: auto, a line, or a span.
-struct GridLineAuto {};
+struct GridLineAuto {
+    bool operator==(const GridLineAuto&) const = default;
+};
 struct GridLineAt {
     int number;           // never 0; negative counts from the end
     std::u32string name;  // only lines of this name count, if not empty
     bool name_only;       // just a name: tries name-start or name-end first
+    bool operator==(const GridLineAt&) const = default;
 };
 struct GridSpan {
     int count;
     std::u32string name;
+    bool operator==(const GridSpan&) const = default;
 };
 using GridLine = std::variant<GridLineAuto, GridLineAt, GridSpan>;
 
@@ -154,6 +180,19 @@ enum class ObjectFit { Fill, Contain, Cover, None, ScaleDown };
 
 // Sides in CSS's order: top, right, bottom, left.
 enum Side { kTop, kRight, kBottom, kLeft };
+
+// Custom properties, by name, as their tokens. An element shares its
+// parent's until it declares one of its own, as Blink's
+// StyleInheritedVariables are shared.
+using CustomMap = std::map<std::u32string, std::vector<ComponentValue>>;
+struct CustomProperties {
+    std::shared_ptr<const CustomMap> map;
+    const CustomMap& get() const {
+        static const CustomMap empty;
+        return map ? *map : empty;
+    }
+    bool operator==(const CustomProperties& o) const { return map == o.map || get() == o.get(); }
+};
 
 // An element's computed values, as CSS Cascade's value stages leave
 // them; each initial value is the property's.
@@ -233,8 +272,11 @@ struct ComputedStyle {
     EmptyCells empty_cells = EmptyCells::Show;
     VerticalAlign vertical_align = VerticalAlign::Baseline;
 
-    // Custom properties, by name, as their tokens.
-    std::map<std::u32string, std::vector<ComponentValue>> custom;
+    CustomProperties custom;
+    // Computed from the viewport's size, as Blink's HasViewportUnits
+    // marks it: a new size restyles it.
+    bool has_viewport_units = false;
+    bool operator==(const ComputedStyle&) const = default;
 };
 
 }  // namespace css

@@ -13,12 +13,14 @@ struct ComponentValue;
 struct Function {
     std::u32string name;
     std::vector<ComponentValue> value;
+    bool operator==(const Function&) const = default;
 };
 
 // A ()-, []- or {}-block, named by its opening token.
 struct SimpleBlock {
     Token::Type open;
     std::vector<ComponentValue> value;
+    bool operator==(const SimpleBlock&) const = default;
 };
 
 // A preserved token, a function, or a simple block.
@@ -30,6 +32,7 @@ struct ComponentValue {
     const SimpleBlock* block() const { return std::get_if<SimpleBlock>(&v); }
     bool is(Token::Type t) const { return token() && token()->is(t); }
     bool is_whitespace() const { return is(Token::Type::Whitespace); }
+    bool operator==(const ComponentValue&) const = default;
 };
 
 struct Declaration {

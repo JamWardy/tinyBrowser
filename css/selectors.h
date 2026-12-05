@@ -2,6 +2,7 @@
 
 #include <memory>
 #include <optional>
+#include <unordered_set>
 #include <string>
 #include <variant>
 #include <vector>
@@ -80,5 +81,15 @@ std::optional<SelectorList> parse_selector_list(const std::vector<ComponentValue
 bool matches(const ComplexSelector& selector, const dom::Element& element, bool user_agent);
 
 Specificity specificity(const ComplexSelector& selector);
+
+// What matching found a style depends on beyond the element's own
+// features, as Blink's restyle flags record it: the parents whose
+// children were matched by position or a sibling combinator, and the
+// elements matched against :empty. Kept while one is set.
+struct MatchRecord {
+    std::unordered_set<const dom::Node*> children_affected;
+    std::unordered_set<const dom::Node*> affected_by_empty;
+};
+void set_match_record(MatchRecord* record);
 
 }  // namespace css

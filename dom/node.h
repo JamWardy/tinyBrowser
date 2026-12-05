@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
@@ -20,6 +21,24 @@ enum class Namespace { None, Html, Svg, MathMl, XLink, Xml, Xmlns };
 class Document;
 class Element;
 class ShadowRoot;
+class Node;
+class Text;
+
+// What a node's style needs, as Blink's StyleChangeType: nothing, its
+// own recomputed, or its whole subtree's.
+enum class StyleChange : uint8_t { None, Local, Subtree };
+
+// Told of each change to a connected node, so styles and boxes can be
+// marked dirty, as Blink's nodes tell its StyleEngine.
+class ChangeObserver {
+public:
+    virtual ~ChangeObserver() = default;
+    virtual void attribute_changed(Element& element, const std::u32string& name,
+                                   const std::optional<std::u32string>& old_value) = 0;
+    virtual void child_inserted(Node& parent, Node& child) = 0;
+    virtual void child_removed(Node& parent) = 0;
+    virtual void text_changed(Text& text) = 0;
+};
 
 class Node : public EventTarget {
 public:
@@ -63,6 +82,18 @@ public:
     virtual void children_changed() {}
 
     EventTarget* event_parent() override;
+
+    // The flags Blink keeps on nodes for updating styles and boxes
+    // (DESIGN.md, "Updating the page"). The child flags are set up the
+    // flat tree, a shadow root's on its host.
+    StyleChange style_change = StyleChange::None;
+    bool child_needs_style_recalc = false;
+    bool needs_reattach = false;
+    bool child_needs_reattach = false;
+    void set_needs_style_recalc(StyleChange change);
+    void set_needs_reattach();
+    // Its parent in the flat tree: a shadow root's is its host.
+    Node* flat_parent() const;
 
 protected:
     Node(Type type, Document* document) : type_(type), document_(document) {}
@@ -155,10 +186,7 @@ public:
     Text(Document* document, std::u32string data) : Node(Type::Text, document), data(std::move(data)) {}
     std::u32string data;
     // Changing the data as a script does, telling the parent.
-    void set_data(std::u32string d) {
-        data = std::move(d);
-        if (parent()) parent()->children_changed();
-    }
+    void set_data(std::u32string d);
 };
 
 class Comment : public Node {
@@ -209,6 +237,8 @@ public:
 
     // The Window, for an event's path from the document.
     EventTarget* window = nullptr;
+    // Told of changes to its nodes; set by the renderer's style engine.
+    ChangeObserver* change_observer = nullptr;
     // Loads its img elements' images; set by its scripts.
     images::Loader* image_loader = nullptr;
     EventTarget* event_parent() override { return window; }

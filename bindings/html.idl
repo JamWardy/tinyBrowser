@@ -76,6 +76,16 @@ interface HTMLScriptElement : HTMLElement {
 interface HTMLImageElement : HTMLElement {
   [Reflect] attribute DOMString alt;
   [ReflectURL] attribute USVString src;
+  attribute DOMString? crossOrigin;
+  attribute unsigned long width;
+  attribute unsigned long height;
+  readonly attribute unsigned long naturalWidth;
+  readonly attribute unsigned long naturalHeight;
+  readonly attribute boolean complete;
+  readonly attribute USVString currentSrc;
+  attribute DOMString decoding;
+  attribute DOMString loading;
+  Promise<undefined> decode();
 };
 
 [Impl=dom::Element]

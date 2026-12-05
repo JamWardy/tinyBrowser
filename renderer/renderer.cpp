@@ -2,7 +2,7 @@
 // talking to the browser process through RendererHost.
 
 #include <algorithm>
-#include <climits>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <functional>
@@ -17,6 +17,7 @@
 #include "build/bindings/impl.h"
 #include "build/ipc/page.h"
 #include "css/cascade.h"
+#include "css/style_engine.h"
 #include "editing/editor.h"
 #include "forms/elements.h"
 #include "forms/submit.h"
@@ -151,7 +152,6 @@ private:
     // Styles are computed again for each layout, as vw and vh depend on
     // the window's size, and the page's state may have changed.
     void layout() {
-        boxes_.reset();
         display_list_.clear();
         if (!doc()) return;
         build();
@@ -161,6 +161,8 @@ private:
         if (shown != title_) host_.SetTitle(title_ = shown);
         paint();
     }
+
+    const css::StyleMap& styles() const { return style_engine_->styles(); }
 
     double height() const { return boxes_ ? boxes_->y + boxes_->height + boxes_->margin[css::kBottom] : 0; }
 
@@ -188,6 +190,8 @@ private:
         std::vector<ipc::Image> images;
         collect_resources(display_list_, fonts, images);
         host_.Frame(display_list_, fonts, images, height(), new_document);
+        for (auto& send : after_frame_) send();
+        after_frame_.clear();
     }
 
     // Lays out, paints and sends the page.
@@ -283,6 +287,7 @@ public:
             double before = textarea->scroll_y;
             textarea->scroll_y = std::clamp(before - dy, 0.0, max_scroll_y(*textarea));
             if (textarea->scroll_y == before) return reply(false);
+            textarea->scroll_changed();
             changed();
             return reply(true);
         }
@@ -370,7 +375,6 @@ public:
 
     // Coalesced: one update for everything a task changed.
     void rendering_needed() override {
-        sheets_dirty_ = true;
         if (render_scheduled_) return;
         render_scheduled_ = true;
         platform::schedule(0, [this] {
@@ -380,12 +384,13 @@ public:
     }
 
     std::optional<paint::Rect> content_box(const dom::Element& element) override {
-        send_frame(false);
+        build();
         const layout::BlockBox* box = boxes_ ? layout::box_for(*boxes_, element) : nullptr;
         if (!box) return std::nullopt;
         using namespace css;
         double left = box->border[kLeft] + box->padding[kLeft], top = box->border[kTop] + box->padding[kTop];
-        return paint::Rect{box->x + left, box->y + top, box->content_width(),
+        paint::Rect at = layout::page_rect(*box);
+        return paint::Rect{at.x + left, at.y + top, box->content_width(),
                            box->height - top - box->border[kBottom] - box->padding[kBottom]};
     }
     double viewport_width() override { return width_; }
@@ -394,9 +399,10 @@ public:
     // Kept here at once, as the browser will clamp it, for scrollY to
     // read before the browser's Scrolled comes back.
     void scroll_to(double y) override {
-        send_frame(false);
+        build();
         scroll_y_ = std::clamp(y, 0.0, std::max(0.0, height() - height_));
-        host_.ScrollTo(scroll_y_);
+        after_frame_.push_back([this, y = scroll_y_] { host_.ScrollTo(y); });
+        rendering_needed();
     }
 
     void alert(const std::u16string& message) override {
@@ -456,7 +462,7 @@ public:
             if (!focusable(*element)) return;
         }
         move_focus(element, false);
-        changed();
+        rendering_needed();
     }
 
     // click(): a synthetic click, not trusted, unless one is already in
@@ -486,7 +492,7 @@ public:
 
     void reset_form(forms::FormElement& form) override {
         if (bindings::fire(u"reset", form, true, true)) forms::reset_form(form);
-        changed();
+        rendering_needed();
     }
 
     // Reporting the problem: focus, and the bubble under the control.
@@ -518,15 +524,17 @@ private:
         change_base_.reset();
         clicking_.clear();
         boxes_.reset();
-        styles_.clear();
+        style_engine_.reset();
         display_list_.clear();
         // The page before its document: it unlinks the nodes' wrappers.
         script_host_.reset();
         document_.reset();
         linked_sheets_.clear();
+        inline_sheets_.clear();
+        after_frame_.clear();
         script_host_ = std::make_unique<bindings::ScriptHost>(*this);
         document_ = script_host_->load(std::move(input), url);
-        sheets_dirty_ = true;
+        if (!style_engine_) style_engine_ = std::make_unique<css::StyleEngine>(*document_);
         scroll_y_ = 0;
         send_frame(true);
         int generation = generation_;
@@ -581,8 +589,9 @@ private:
         e->client_x = e->screen_x = x;
         e->client_y = e->screen_y = y - scroll_y_;
         if (const layout::BlockBox* box = boxes_ ? layout::box_for(*boxes_, target) : nullptr) {
-            e->offset_x = x - box->x - box->border[css::kLeft];
-            e->offset_y = y - box->y - box->border[css::kTop];
+            paint::Rect at = layout::page_rect(*box);
+            e->offset_x = x - at.x - box->border[css::kLeft];
+            e->offset_y = y - at.y - box->border[css::kTop];
         }
         return bindings::dispatch(*e, target, activation);
     }
@@ -696,9 +705,10 @@ private:
 
     // The page's style sheets in tree order: each <style>'s text, and
     // each <link rel=stylesheet>, fetched once and waited for. One that
-    // fails to load is skipped.
-    std::vector<css::StyleSheet> load_style_sheets(const dom::Document& document) {
-        std::vector<css::StyleSheet> sheets;
+    // fails to load is skipped. Each is parsed once: a <style>'s by its
+    // text, as Blink's StyleEngine caches them, a link's by its URL.
+    std::vector<const css::StyleSheet*> load_style_sheets(const dom::Document& document) {
+        std::vector<const css::StyleSheet*> sheets;
         std::vector<const dom::Node*> stack{&document};
         while (!stack.empty()) {
             const dom::Node* node = stack.back();
@@ -710,7 +720,11 @@ private:
                 std::u32string text;
                 for (const dom::Node* child : e->children())
                     if (child->type() == dom::Node::Type::Text) text += static_cast<const dom::Text*>(child)->data;
-                sheets.push_back(css::make_style_sheet(text, css::Origin::Author));
+                auto [cached, added] = inline_sheets_.try_emplace(text);
+                if (added) {
+                    cached->second = css::make_style_sheet(text, css::Origin::Author);
+                }
+                sheets.push_back(&cached->second);
             } else if (e->is_html(U"link") && has_token(e->attribute(U"rel").value_or(U""), U"stylesheet")) {
                 auto href = e->attribute(U"href");
                 auto url = href ? net::parse_url(*href, &document.url()) : std::nullopt;
@@ -734,7 +748,7 @@ private:
                     } catch (const net::NetworkError&) {
                     }
                 }
-                if (cached->second) sheets.push_back(*cached->second);
+                if (cached->second) sheets.push_back(&*cached->second);
             }
         }
         return sheets;
@@ -777,12 +791,10 @@ private:
 
     void build() {
         if (!doc()) return;
-        if (sheets_dirty_) {
-            style_sheets_ = load_style_sheets(*doc());
-            sheets_dirty_ = false;
-        }
-        styles_ = css::compute_styles(*doc(), style_sheets_, width_, height_);
-        boxes_ = layout::build_box_tree(*doc(), styles_);
+        // Made here when a script needs style while the page is parsed.
+        if (!style_engine_) style_engine_ = std::make_unique<css::StyleEngine>(*doc());
+        style_engine_->update(load_style_sheets(*doc()), width_, height_);
+        boxes_ = layout::build_box_tree(*doc(), styles(), std::move(boxes_));
         if (boxes_) layout::layout_tree(*boxes_, width_, height_);
         load_lazy_images();
     }
@@ -798,7 +810,8 @@ private:
             if (!image || image->pending != images::ImageElement::Pending::Lazy) return;
             const layout::BlockBox* box = boxes_ ? layout::box_for(*boxes_, *image) : nullptr;
             if (!box) return;
-            if (box->y + box->height >= scroll_y_ - kLazyLoadingMargin && box->y <= scroll_y_ + height_ + kLazyLoadingMargin)
+            paint::Rect at = layout::page_rect(*box);
+            if (at.y + at.height >= scroll_y_ - kLazyLoadingMargin && at.y <= scroll_y_ + height_ + kLazyLoadingMargin)
                 near.push_back(image);
         });
         for (images::ImageElement* image : near) script_host_->resume_lazy_load(*image);
@@ -856,29 +869,33 @@ private:
         layout::CaretRect caret = layout::caret_rect(*editor, control->selection.focus);
         double before_x = control->scroll_x, before_y = control->scroll_y;
         if (control->single_line()) {
-            double left = editor->x, right = editor->x + editor->width;
+            paint::Rect at = layout::page_rect(*editor);
+            double left = at.x, right = at.x + at.width;
             if (caret.x < left) control->scroll_x -= left - caret.x;
             else if (caret.x + 1 > right) control->scroll_x += caret.x + 1 - right;
             // Never scrolled past the text's end.
             double text_right = left;
             for (const auto& line : editor->lines)
-                for (const auto& f : line.fragments) text_right = std::max(text_right, f.x + f.width);
+                for (const auto& f : line.fragments) text_right = std::max(text_right, at.x + f.x + f.width);
             double most = std::max(0.0, text_right + control->scroll_x + 1 - right);
             control->scroll_x = std::clamp(control->scroll_x, 0.0, most);
         } else if (const layout::BlockBox* host = layout::box_for(*boxes_, *control)) {
-            double top = host->y + host->border[css::kTop] + host->padding[css::kTop];
-            double bottom = host->y + host->height - host->border[css::kBottom] - host->padding[css::kBottom];
+            paint::Rect at = layout::page_rect(*host);
+            double top = at.y + host->border[css::kTop] + host->padding[css::kTop];
+            double bottom = at.y + host->height - host->border[css::kBottom] - host->padding[css::kBottom];
             if (caret.y < top) control->scroll_y -= top - caret.y;
             else if (caret.y + caret.height > bottom) control->scroll_y += caret.y + caret.height - bottom;
             control->scroll_y =
                 std::clamp(control->scroll_y, 0.0, max_scroll_y(*static_cast<forms::TextAreaElement*>(control)));
         }
-        return control->scroll_x != before_x || control->scroll_y != before_y;
+        bool scrolled = control->scroll_x != before_x || control->scroll_y != before_y;
+        if (scrolled) control->scroll_changed();
+        return scrolled;
     }
 
     // ---- Focus ----
 
-    bool focusable(const dom::Element& e) const { return renderer::focusable(e, styles_); }
+    bool focusable(const dom::Element& e) const { return renderer::focusable(e, styles()); }
 
     // The focus update steps: change and blur where it was, then focus
     // where it goes; a blur listener that moves focus wins.
@@ -915,7 +932,7 @@ private:
     }
 
     void tab(bool backward) {
-        dom::Element* element = renderer::tab_target(*doc(), styles_, backward);
+        dom::Element* element = renderer::tab_target(*doc(), styles(), backward);
         if (!element) return;
         move_focus(element, true);
         if (doc()->focused() != element) return;
@@ -926,14 +943,17 @@ private:
     }
 
     void autofocus() {
-        if (dom::Element* found = renderer::autofocus_target(*doc(), styles_)) move_focus(found, true);
+        if (dom::Element* found = renderer::autofocus_target(*doc(), styles())) move_focus(found, true);
     }
 
     void reveal(const dom::Element& element) {
-        send_frame(false);
-        if (!boxes_) return;
-        if (const layout::BlockBox* box = layout::box_for(*boxes_, element))
-            host_.ScrollIntoView(box->y - 8, box->y + box->height + 48);
+        build();
+        if (const layout::BlockBox* box = boxes_ ? layout::box_for(*boxes_, element) : nullptr) {
+            paint::Rect at = layout::page_rect(*box);
+            double top = at.y - 8, bottom = at.y + at.height + 48;
+            after_frame_.push_back([this, top, bottom] { host_.ScrollIntoView(top, bottom); });
+        }
+        rendering_needed();
     }
 
     // ---- Commands ----
@@ -1110,18 +1130,20 @@ private:
     int generation_ = 0;  // which load: tasks for an older one do nothing
     std::unique_ptr<bindings::ScriptHost> script_host_;
     std::unique_ptr<dom::Document> document_;
-    std::vector<css::StyleSheet> style_sheets_;
-    bool sheets_dirty_ = false;
     std::map<std::string, std::optional<css::StyleSheet>> linked_sheets_;  // by URL
+    std::map<std::u32string, css::StyleSheet> inline_sheets_;            // by text
     bool render_scheduled_ = false;
     std::string title_;
-    css::StyleMap styles_;
+    std::unique_ptr<css::StyleEngine> style_engine_;
     std::unique_ptr<layout::BlockBox> boxes_;
     paint::DisplayList display_list_;
     double width_ = 0, height_ = 0;
     double scroll_y_ = 0;  // the window's, as it last said
     std::set<paint::FontId> sent_fonts_;
     std::set<paint::ImageId> sent_images_;
+    // Scrolls wait to go after the next frame, as the browser clamps them
+    // to the last frame's height.
+    std::vector<std::function<void()>> after_frame_;
     bool caret_on_ = true;
     dom::Element* down_target_ = nullptr;      // what the mouse went down on
     int clicks_ = 0;

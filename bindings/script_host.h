@@ -96,6 +96,14 @@ public:
     // Done after a task the browser itself ran, such as a click's.
     void after_task();
 
+    // Around script run from outside any other, such as an event
+    // listener: once none is left running, HTML's "clean up after running
+    // script" performs a microtask checkpoint.
+    void enter_script() { script_depth_++; }
+    void leave_script() {
+        if (--script_depth_ == 0) perform_microtask_checkpoint();
+    }
+
     // Runs a callback a script gave, reporting what it throws.
     void call_reporting(js::Value f, js::Value this_value, js::Args args);
     void report_exception(js::Value error);

@@ -2,10 +2,12 @@
 
 // The objects behind the interfaces that aren't nodes.
 
+#include <array>
 #include <functional>
 #include <map>
 #include <memory>
 #include <string>
+#include <variant>
 #include <vector>
 
 #include "bindings/support.h"

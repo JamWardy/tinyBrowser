@@ -4,6 +4,8 @@
 #import <CoreGraphics/CoreGraphics.h>
 
 #include <algorithm>
+#include <cmath>
+#include <tuple>
 #include <vector>
 
 #include "platform/internal.h"
@@ -306,7 +308,14 @@ void draw(CGContextRef context, const paint::DisplayList& list, double top, doub
             CGContextRestoreGState(context);
         } else if (auto* c = std::get_if<paint::BeginClip>(&command)) {
             CGContextSaveGState(context);
-            CGContextClipToRect(context, CGRectMake(c->rect.x, c->rect.y, c->rect.width, c->rect.height));
+            if (has_radius(c->radii)) {
+                CGPathRef path = rounded_rect(c->rect, c->radii);
+                CGContextAddPath(context, path);
+                CGContextClip(context);
+                CGPathRelease(path);
+            } else {
+                CGContextClipToRect(context, CGRectMake(c->rect.x, c->rect.y, c->rect.width, c->rect.height));
+            }
         } else if (std::holds_alternative<paint::EndClip>(command)) {
             CGContextRestoreGState(context);
         } else if (auto* c = std::get_if<paint::DrawControl>(&command)) {

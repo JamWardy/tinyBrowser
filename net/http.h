@@ -4,6 +4,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <variant>
 #include <vector>
 
 #include "net/url.h"
@@ -78,7 +79,8 @@ struct Request {
 std::string body_bytes(const Body& body);
 
 // Sends one request and reads its reply, following no redirects:
-// Fetch's HTTP-network fetch. Throws NetworkError.
+// Fetch's HTTP-network fetch; its body must be bytes only. Throws
+// NetworkError.
 Response http_network_fetch(const Request& request);
 
 // An origin's serialisation, as the Origin header carries it:

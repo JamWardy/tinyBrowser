@@ -8,6 +8,7 @@
 #include <set>
 
 #include "css/hints.h"
+#include "forms/elements.h"
 
 namespace css {
 
@@ -110,6 +111,53 @@ void var_names(const V& values, std::set<std::u32string>& names) {
     }
 }
 
+using Substituted = std::unordered_map<const CascadeDeclaration*, std::optional<CascadeDeclaration>>;
+
+// False if the property should take its inherited or initial value. A
+// var() declaration is substituted and parsed once for the element, not
+// once for each longhand of a shorthand, when there's a cache.
+bool apply_declared(PropertyId id, const CascadeDeclaration& d, ComputedStyle& style, const ComputeContext& context,
+                    Substituted* cache) {
+    using K = CascadeDeclaration::Kind;
+    switch (d.kind) {
+    case K::Parsed:
+        for (const auto& [longhand, value] : d.values) {
+            if (longhand == id) {
+                apply(id, value, style, context);
+                return true;
+            }
+        }
+        return false;
+    case K::Initial:
+        apply_initial(id, style, context);
+        return true;
+    case K::Inherit:
+        apply_inherited(id, style, context.parent);
+        return true;
+    case K::Unset:
+    case K::Revert:
+    case K::Custom:
+        return false;
+    case K::Pending: {
+        Substituted local;
+        Substituted& map = cache ? *cache : local;
+        auto [it, added] = map.try_emplace(&d);
+        if (added) {
+            if (auto raw = substitute(d.raw, style.custom.get())) {
+                if (auto wide = wide_keyword(*raw)) {
+                    it->second.emplace().kind = *wide;
+                } else if (auto parsed = parse_property(d.name, *raw)) {
+                    it->second.emplace().kind = K::Parsed;
+                    it->second->values = std::move(*parsed);
+                }
+            }
+        }
+        return it->second && apply_declared(id, *it->second, style, context, cache);
+    }
+    }
+    return false;
+}
+
 // Where a matched declaration sits in the cascade: higher sorts later
 // and wins.
 struct Rank {
@@ -133,17 +181,10 @@ int origin_importance(Origin origin, bool important) {
 
 class Cascade {
 public:
-    Cascade(const dom::Document& document, const std::vector<StyleSheet>& sheets, double vw, double vh)
-        : document_(document), sheets_(sheets), vw_(vw), vh_(vh) {}
+    Cascade(const std::vector<const StyleSheet*>& sheets, double root_font_size, double vw, double vh)
+        : sheets_(sheets), vw_(vw), vh_(vh), root_font_size_(root_font_size) {}
 
-    StyleMap run() {
-        static const ComputedStyle initial;
-        if (const dom::Element* root = document_.document_element()) compute(*root, initial);
-        return std::move(styles_);
-    }
-
-private:
-    void compute(const dom::Element& element, const ComputedStyle& parent) {
+    std::unique_ptr<ComputedStyle> compute(const dom::Element& element, const ComputedStyle& parent) {
         auto style = std::make_unique<ComputedStyle>();
         std::vector<Matched> matched = match(element);
         // Lowest first, so a later entry for a property replaces an
@@ -166,9 +207,11 @@ private:
         }
 
         bool is_root = !element.parent() || element.parent()->type() == dom::Node::Type::Document;
-        ComputeContext context{parent, is_root ? 16.0 : root_font_size_, vw_, vh_};
+        bool used_viewport = false;
+        ComputeContext context{parent, is_root ? 16.0 : root_font_size_, vw_, vh_, &used_viewport};
         compute_custom(*style, parent, custom_winner);
 
+        substituted_.clear();
         for (PropertyId id = 0; id < property_count(); id++) {
             const Matched* m = winner[id];
             if (m && m->declaration->kind == CascadeDeclaration::Kind::Revert)
@@ -182,65 +225,20 @@ private:
                     apply_initial(id, *style, context);
             }
         }
-        if (is_root) root_font_size_ = style->font_size;
         for (int side = 0; side < 4; side++)
             if (style->border_style[side] == BorderStyle::None || style->border_style[side] == BorderStyle::Hidden)
                 style->border_width[side] = 0;
         if (style->outline_style == OutlineStyle::None) style->outline_width = 0;
-
-        const ComputedStyle& done = *style;
-        styles_[&element] = std::move(style);
-        for (const dom::Node* child : element.children())
-            if (const dom::Element* e = child->as_element()) compute(*e, done);
-        // A shadow tree's elements inherit from their host.
-        if (const dom::ShadowRoot* shadow = element.shadow_root())
-            for (const dom::Node* child : shadow->children())
-                if (const dom::Element* e = child->as_element()) compute(*e, done);
+        style->has_viewport_units = used_viewport;
+        hints_.clear();
+        return style;
     }
 
-    // False if the property should take its inherited or initial value.
+private:
+
     bool apply_declaration(PropertyId id, const CascadeDeclaration& d, ComputedStyle& style,
                            const ComputeContext& context) {
-        using K = CascadeDeclaration::Kind;
-        switch (d.kind) {
-        case K::Parsed:
-            for (const auto& [longhand, value] : d.values) {
-                if (longhand == id) {
-                    apply(id, value, style, context);
-                    return true;
-                }
-            }
-            return false;
-        case K::Initial:
-            apply_initial(id, style, context);
-            return true;
-        case K::Inherit:
-            apply_inherited(id, style, context.parent);
-            return true;
-        case K::Unset:
-        case K::Revert:
-        case K::Custom:
-            return false;
-        case K::Pending: {
-            auto substituted = substitute(d.raw, style.custom);
-            if (!substituted) return false;
-            if (auto wide = wide_keyword(*substituted)) {
-                CascadeDeclaration keyword = d;
-                keyword.kind = *wide;
-                return apply_declaration(id, keyword, style, context);
-            }
-            auto parsed = parse_property(d.name, *substituted);
-            if (!parsed) return false;
-            for (const auto& [longhand, value] : *parsed) {
-                if (longhand == id) {
-                    apply(id, value, style, context);
-                    return true;
-                }
-            }
-            return false;
-        }
-        }
-        return false;
+        return apply_declared(id, d, style, context, &substituted_);
     }
 
     // Custom properties inherit, then this element's own replace them,
@@ -248,10 +246,12 @@ private:
     void compute_custom(ComputedStyle& style, const ComputedStyle& parent,
                         const std::map<std::u32string, const Matched*>& winners) {
         style.custom = parent.custom;
+        if (winners.empty()) return;
+        CustomMap custom = parent.custom.get();
         std::map<std::u32string, V> own;
         for (const auto& [name, m] : winners) {
             if (auto wide = wide_keyword(m->declaration->raw)) {
-                if (*wide == CascadeDeclaration::Kind::Initial) style.custom.erase(name);
+                if (*wide == CascadeDeclaration::Kind::Initial) custom.erase(name);
                 continue;  // inherit, unset and revert keep the inherited value
             }
             own[name] = m->declaration->raw;
@@ -259,7 +259,7 @@ private:
         // Only resolved values go into the map, so a reference to one of
         // this element's own properties waits for it to resolve, and a
         // reference into a cycle finds nothing.
-        for (const auto& entry : own) style.custom.erase(entry.first);
+        for (const auto& entry : own) custom.erase(entry.first);
         std::vector<std::u32string> resolving;  // the chain being resolved, in order
         std::set<std::u32string> done, in_cycle;
         std::function<void(const std::u32string&)> resolve = [&](const std::u32string& name) {
@@ -276,9 +276,10 @@ private:
             done.insert(name);
             // Every property in a cycle is invalid at computed-value time.
             if (in_cycle.count(name)) return;
-            if (auto resolved = substitute(own[name], style.custom)) style.custom[name] = std::move(*resolved);
+            if (auto resolved = substitute(own[name], custom)) custom[name] = std::move(*resolved);
         };
         for (const auto& entry : own) resolve(entry.first);
+        style.custom.map = std::make_shared<const CustomMap>(std::move(custom));
     }
 
     std::vector<Matched> match(const dom::Element& element) {
@@ -305,7 +306,7 @@ private:
             matched.push_back({{origin_importance(Origin::Author, false), false, {}, order}, Origin::Author, &d});
         order++;
 
-        for (const StyleSheet& sheet : sheets_) add_rules(sheet);
+        for (const StyleSheet* sheet : sheets_) add_rules(*sheet);
 
         if (auto style = element.attribute(U"style")) {
             hints_.push_back(prepare(parse_declarations(*style)));
@@ -315,14 +316,14 @@ private:
         return matched;
     }
 
-    const dom::Document& document_;
-    const std::vector<StyleSheet>& sheets_;
+    const std::vector<const StyleSheet*>& sheets_;
     double vw_, vh_;
-    double root_font_size_ = 16;
-    StyleMap styles_;
-    // Declarations made for one element (its hints and style attribute),
-    // kept until the cascade is done.
+    double root_font_size_;
+    // Declarations made for the element (its hints and style attribute),
+    // kept until its style is done.
     std::vector<std::vector<CascadeDeclaration>> hints_;
+    // This element's var() declarations, substituted: invalid if empty.
+    Substituted substituted_;
 };
 
 }  // namespace
@@ -375,9 +376,10 @@ const StyleSheet& user_agent_style_sheet() {
     return sheet;
 }
 
-StyleMap compute_styles(const dom::Document& document, const std::vector<StyleSheet>& author_sheets,
-                        double viewport_width, double viewport_height) {
-    return Cascade(document, author_sheets, viewport_width, viewport_height).run();
+std::unique_ptr<ComputedStyle> compute_style(const dom::Element& element, const ComputedStyle& parent,
+                                             const std::vector<const StyleSheet*>& author_sheets,
+                                             double root_font_size, double viewport_width, double viewport_height) {
+    return Cascade(author_sheets, root_font_size, viewport_width, viewport_height).compute(element, parent);
 }
 
 }  // namespace css

@@ -1,6 +1,7 @@
 #include "bindings/support.h"
 
 #include <map>
+#include <random>
 
 #include "bindings/objects.h"
 #include "build/bindings/impl.h"

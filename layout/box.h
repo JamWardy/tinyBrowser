@@ -4,23 +4,29 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <variant>
 #include <vector>
 
 #include "css/cascade.h"
 #include "css/style.h"
+#include "css/style_engine.h"
 #include "dom/node.h"
 #include "paint/display_list.h"
 
 namespace layout {
 
 struct BlockBox;
+namespace internal {
+struct LayoutCache;
+}
 
 // A text-decoration line set on an element and drawn on the text inside
 // it, as CSS Text Decoration 3 propagates it.
 struct Decoration {
     unsigned lines;  // css::kUnderline and the rest
     css::Rgba colour;
+    bool operator==(const Decoration&) const = default;
 };
 
 // An inline element: its own margins, borders, padding and background
@@ -112,9 +118,21 @@ struct BlockBox {
     // The icon a broken img's fallback shows, drawn as a control is.
     bool broken_image_icon = false;
 
-    // Set by layout, in page coordinates once it's done: the border box,
-    // the used margins, borders and padding, the lines if it holds
-    // inline content, and a list item's marker.
+    // What it was built in, so a later build can keep it: the
+    // decorations and link from its ancestors (DESIGN.md, "Keeping the
+    // box tree").
+    std::vector<Decoration> inherited_decorations;
+    const dom::Element* link = nullptr;
+    // The box its position is relative to: its parent, the block whose
+    // line holds it, or a table's grid box for a column. Null for the
+    // root.
+    BlockBox* parent = nullptr;
+    // Layout's results for it, kept while the box is (internal.h).
+    mutable std::shared_ptr<internal::LayoutCache> layout_cache;
+
+    // Set by layout: the border box, relative to its parent box's, the
+    // used margins, borders and padding, the lines if it holds inline
+    // content, and a list item's marker, relative to its border box.
     double x = 0, y = 0, width = 0, height = 0;
     Edges margin{}, border{}, padding{};
     std::vector<Line> lines;
@@ -125,29 +143,52 @@ struct BlockBox {
     // rather than its caption's.
     std::optional<double> own_baseline;
 
-    // What the box is in a table, for the boxes CSS Tables 3 makes.
-    enum class TableRole { None, Wrapper, Table, RowGroup, Row, Cell, ColumnGroup, Column, Caption };
-    TableRole table_role = TableRole::None;
-    // A table grid box's columns and column groups, which aren't in the
-    // flow of its rows.
-    std::vector<std::unique_ptr<BlockBox>> table_columns;
-
-    // What painting a table cell needs, set by table layout: the
-    // backgrounds of its column group, column, row group and row, drawn
-    // beneath its own (CSS Tables 3 section 5.3.2); whether it's hidden
-    // as empty; and, in collapsed-borders mode, which of its sides are
-    // on the table's edge, where its border is drawn at twice its used
-    // width (section 5.3.3.1).
-    struct CellPaint {
-        std::vector<css::Rgba> layers;
-        bool hidden_empty = false;
-        bool collapsed = false;
-        std::array<bool, 4> table_edge{};
+    // What the box is in a table, for the boxes CSS Tables 3 makes; absent
+    // for any other box.
+    struct TableWrapper {};
+    struct TableGrid {
+        // Its columns and column groups, which aren't in the flow of its
+        // rows.
+        std::vector<std::unique_ptr<BlockBox>> columns;
+        // The style table layout started from, as collapsing borders
+        // changes it, so laying out again starts afresh.
+        std::unique_ptr<css::ComputedStyle> saved_style;
     };
-    std::optional<CellPaint> cell_paint;
-    // The style table layout started from, where collapsing borders
-    // changes a cell's or a table's, so laying out again starts afresh.
-    std::unique_ptr<css::ComputedStyle> table_saved_style;
+    struct TableRowGroup {};
+    struct TableRow {};
+    struct TableCell {
+        // What painting it needs, set by table layout: the backgrounds of
+        // its column group, column, row group and row, drawn beneath its
+        // own (CSS Tables 3 section 5.3.2); whether it's hidden as empty;
+        // and, in collapsed-borders mode, which of its sides are on the
+        // table's edge, where its border is drawn at twice its used width
+        // (section 5.3.3.1).
+        struct Paint {
+            std::vector<css::Rgba> layers;
+            bool hidden_empty = false;
+            bool collapsed = false;
+            std::array<bool, 4> table_edge{};
+        };
+        std::optional<Paint> paint;
+        // As the grid's: the style before collapsing borders changed it.
+        std::unique_ptr<css::ComputedStyle> saved_style;
+    };
+    struct TableColumnGroup {};
+    struct TableColumn {};
+    struct TableCaption {};
+    using TablePart = std::variant<TableWrapper, TableGrid, TableRowGroup, TableRow, TableCell, TableColumnGroup,
+                                   TableColumn, TableCaption>;
+    std::optional<TablePart> table;
+
+    // The table part if it's a T, else null.
+    template <typename T>
+    T* table_part() {
+        return table ? std::get_if<T>(&*table) : nullptr;
+    }
+    template <typename T>
+    const T* table_part() const {
+        return table ? std::get_if<T>(&*table) : nullptr;
+    }
 
     bool is_anonymous() const { return element == nullptr; }
     double content_width() const {
@@ -156,7 +197,14 @@ struct BlockBox {
 };
 
 // The box tree for a document with its computed styles: the document
-// element's block, or null if it makes no box.
-std::unique_ptr<BlockBox> build_box_tree(const dom::Document& document, const css::StyleMap& styles);
+// element's block, or null if it makes no box. Boxes of the old tree
+// whose elements' reattach flags are clear are kept; the flags are
+// cleared after.
+std::unique_ptr<BlockBox> build_box_tree(dom::Document& document, const css::StyleMap& styles,
+                                         std::unique_ptr<BlockBox> old);
+
+// Its border box on the page: its position added to its parents', as if
+// the page weren't scrolled.
+paint::Rect page_rect(const BlockBox& box);
 
 }  // namespace layout

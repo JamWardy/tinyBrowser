@@ -1,5 +1,6 @@
 #pragma once
 
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -50,6 +51,8 @@ struct ComputeContext {
     double root_font_size;
     double viewport_width;
     double viewport_height;
+    // Set when a value used vw, vh or the like.
+    bool* used_viewport = nullptr;
 };
 
 // The longhands a property name stands for: itself if it's a longhand,
@@ -63,10 +66,15 @@ std::optional<std::vector<std::pair<PropertyId, Specified>>> parse_property(
     std::u32string_view name, const std::vector<ComponentValue>& value);
 
 int property_count();
+std::u32string_view property_name(PropertyId id);
 bool is_inherited(PropertyId id);
 void apply(PropertyId id, const Specified& value, ComputedStyle& style, const ComputeContext& context);
 void apply_initial(PropertyId id, ComputedStyle& style, const ComputeContext& context);
 void apply_inherited(PropertyId id, ComputedStyle& style, const ComputedStyle& parent);
+// Whether two styles' inherited properties, custom ones included, are
+// the same: whether a change between them reaches the children.
+bool inherited_equal(const ComputedStyle& a, const ComputedStyle& b);
+
 
 // Colour values, which presentational hints parse too.
 std::optional<Rgba> parse_color(const ComponentValue& value);

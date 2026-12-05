@@ -62,7 +62,6 @@ TextRun text_run(const dom::Text& node, const css::ComputedStyle& style, const d
 
 using FlowItem = std::variant<std::unique_ptr<BlockBox>, InlineItem>;
 using Nodes = std::vector<const dom::Node*>;
-using Role = BlockBox::TableRole;
 
 bool is_whitespace_only(const dom::Node* node) {
     if (node->type() != dom::Node::Type::Text) return false;
@@ -85,10 +84,51 @@ bool is_row_group(Display d) {
 
 class Builder {
 public:
-    explicit Builder(const css::StyleMap& styles) : styles_(styles) {}
+    Builder(const css::StyleMap& styles, std::unique_ptr<BlockBox>& old) : styles_(styles) {
+        if (old) collect(old);
+    }
 
     std::unique_ptr<BlockBox> block_for(const dom::Element& element, std::vector<Decoration> decorations,
-                                        const dom::Element* link) {
+                                        const dom::Element* link, int ordinal = 0) {
+        if (auto kept = keep(element, decorations, link, ordinal)) return kept;
+        auto box = build(element, decorations, link);
+        box->inherited_decorations = std::move(decorations);
+        box->link = link;
+        box->list_ordinal = ordinal;
+        return box;
+    }
+
+private:
+    // The old tree's boxes by element, each where it's owned, so a kept
+    // one can be moved out. A table's is its wrapper; inside a table,
+    // nothing is kept on its own.
+    void collect(std::unique_ptr<BlockBox>& slot) {
+        BlockBox& box = *slot;
+        if (box.table_part<BlockBox::TableWrapper>()) {
+            for (auto& child : box.children)
+                if (child->table_part<BlockBox::TableGrid>() && child->element) old_.emplace(child->element, &slot);
+            return;
+        }
+        if (box.element) old_.emplace(box.element, &slot);
+        for (auto& child : box.children) collect(child);
+        for (auto& atomic : box.atomic_boxes) collect(atomic);
+    }
+
+    // An element's old box, if it and everything in it is unchanged and
+    // it's built in the same context.
+    std::unique_ptr<BlockBox> keep(const dom::Element& element, const std::vector<Decoration>& decorations,
+                                   const dom::Element* link, int ordinal) {
+        if (in_table_ || element.needs_reattach || element.child_needs_reattach) return nullptr;
+        auto it = old_.find(&element);
+        if (it == old_.end() || !*it->second) return nullptr;
+        const BlockBox& old = **it->second;
+        if (old.inherited_decorations != decorations || old.link != link || old.list_ordinal != ordinal)
+            return nullptr;
+        return std::move(*it->second);
+    }
+
+    std::unique_ptr<BlockBox> build(const dom::Element& element, std::vector<Decoration> decorations,
+                                    const dom::Element* link) {
         auto box = std::make_unique<BlockBox>();
         box->element = &element;
         box->style = &style_of(element);
@@ -116,7 +156,6 @@ public:
         return box;
     }
 
-private:
     // Flex and grid items, as CSS Flexbox 1 section 4 and CSS Grid 1
     // section 6 make them alike: each child element is an item, laid out
     // as a block whatever its display; each run of text is wrapped in an
@@ -323,9 +362,8 @@ private:
             if (s.display == Display::Table) {
                 flow.push_back(block_for(*element, decorations, inner_link));
             } else if (is_block_level(s.display)) {
-                auto block = block_for(*element, decorations, inner_link);
-                if (s.display == Display::ListItem) block->list_ordinal = ++ordinal;
-                flow.push_back(std::move(block));
+                int number = s.display == Display::ListItem ? ++ordinal : 0;
+                flow.push_back(block_for(*element, decorations, inner_link, number));
             } else if (s.display == Display::InlineBlock || s.display == Display::InlineFlex ||
                        s.display == Display::InlineGrid || s.display == Display::InlineTable ||
                        dynamic_cast<const images::ImageElement*>(element)) {
@@ -357,8 +395,13 @@ private:
     std::unique_ptr<BlockBox> make_table(const dom::Element* element, const css::ComputedStyle& style,
                                          const Nodes& nodes, const std::vector<Decoration>& decorations,
                                          const dom::Element* link, bool inline_table) {
+        in_table_++;
+        struct Leave {
+            int& depth;
+            ~Leave() { depth--; }
+        } leave{in_table_};
         auto wrapper = std::make_unique<BlockBox>();
-        wrapper->table_role = Role::Wrapper;
+        wrapper->table.emplace(BlockBox::TableWrapper{});
         wrapper->own_style = anonymous_style(style);
         wrapper->own_style->display = inline_table ? Display::InlineBlock : Display::Block;
         if (element) wrapper->own_style->margin = style.margin;
@@ -366,7 +409,7 @@ private:
         wrapper->decorations = decorations;
 
         auto grid = std::make_unique<BlockBox>();
-        grid->table_role = Role::Table;
+        grid->table.emplace(BlockBox::TableGrid{});
         grid->element = element;
         if (element) {
             grid->own_style = std::make_unique<css::ComputedStyle>(style);
@@ -394,10 +437,10 @@ private:
             flush();
             if (d == Display::TableCaption) {
                 auto caption = block_for(*e, decorations, link);
-                caption->table_role = Role::Caption;
+                caption->table.emplace(BlockBox::TableCaption{});
                 wrapper->children.push_back(std::move(caption));
             } else if (d == Display::TableColumnGroup || d == Display::TableColumn) {
-                grid->table_columns.push_back(column_box(*e));
+                grid->table_part<BlockBox::TableGrid>()->columns.push_back(column_box(*e));
             } else if (is_row_group(d)) {
                 grid->children.push_back(row_group_box(*e, decorations, link));
             } else {
@@ -416,10 +459,10 @@ private:
         box->element = &e;
         box->style = &style_of(e);
         if (box->style->display == Display::TableColumn) {
-            box->table_role = Role::Column;
+            box->table.emplace(BlockBox::TableColumn{});
             return box;
         }
-        box->table_role = Role::ColumnGroup;
+        box->table.emplace(BlockBox::TableColumnGroup{});
         for (const dom::Node* child : children_of(e))
             if (const dom::Element* c = child->as_element(); c && style_of(*c).display == Display::TableColumn)
                 box->children.push_back(column_box(*c));
@@ -429,7 +472,7 @@ private:
     std::unique_ptr<BlockBox> row_group_box(const dom::Element& e, const std::vector<Decoration>& decorations,
                                             const dom::Element* link) {
         auto box = std::make_unique<BlockBox>();
-        box->table_role = Role::RowGroup;
+        box->table.emplace(BlockBox::TableRowGroup{});
         box->element = &e;
         box->style = &style_of(e);
         Nodes stray;
@@ -451,7 +494,7 @@ private:
     std::unique_ptr<BlockBox> row_box(const dom::Element& e, const std::vector<Decoration>& decorations,
                                       const dom::Element* link) {
         auto box = std::make_unique<BlockBox>();
-        box->table_role = Role::Row;
+        box->table.emplace(BlockBox::TableRow{});
         box->element = &e;
         box->style = &style_of(e);
         Nodes children(children_of(e).begin(), children_of(e).end());
@@ -467,7 +510,7 @@ private:
         for (const dom::Node* n : nodes) content |= !is_whitespace_only(n);
         if (!content) return;
         auto row = std::make_unique<BlockBox>();
-        row->table_role = Role::Row;
+        row->table.emplace(BlockBox::TableRow{});
         row->own_style = anonymous_style(*parent.style);
         row->own_style->display = Display::TableRow;
         row->style = row->own_style.get();
@@ -485,7 +528,7 @@ private:
             for (const dom::Node* n : stray) content |= !is_whitespace_only(n);
             if (content) {
                 auto cell = std::make_unique<BlockBox>();
-                cell->table_role = Role::Cell;
+                cell->table.emplace(BlockBox::TableCell{});
                 cell->own_style = anonymous_style(*row.style);
                 cell->own_style->display = Display::TableCell;
                 cell->style = cell->own_style.get();
@@ -505,7 +548,7 @@ private:
                 const dom::Element* inner_link = link;
                 if ((e->is_html(U"a") || e->is_html(U"area")) && e->has_attribute(U"href")) inner_link = e;
                 auto cell = block_for(*e, decorations, inner_link);
-                cell->table_role = Role::Cell;
+                cell->table.emplace(BlockBox::TableCell{});
                 row.children.push_back(std::move(cell));
             } else {
                 stray.push_back(node);
@@ -515,14 +558,61 @@ private:
     }
 
     const css::StyleMap& styles_;
+    std::unordered_map<const dom::Element*, std::unique_ptr<BlockBox>*> old_;
+    int in_table_ = 0;
 };
+
+// Each box's parent, the box its position is relative to.
+void link_parents(BlockBox& box) {
+    for (auto& child : box.children) {
+        child->parent = &box;
+        link_parents(*child);
+    }
+    for (auto& item : box.inline_content) {
+        auto* atomic = std::get_if<Atomic>(&item);
+        if (!atomic) continue;
+        atomic->box->parent = &box;
+        link_parents(*atomic->box);
+    }
+    if (auto* grid = box.table_part<BlockBox::TableGrid>())
+        for (auto& column : grid->columns) {
+            column->parent = &box;
+            link_parents(*column);
+        }
+}
+
+// The reattach flags, cleared down every marked path, the flat tree's
+// included.
+void clear_flags(dom::Node& node) {
+    node.needs_reattach = false;
+    if (!node.child_needs_reattach) return;
+    node.child_needs_reattach = false;
+    for (dom::Node* child : node.children()) clear_flags(*child);
+    if (dom::Element* e = node.as_element(); e && e->shadow_root()) clear_flags(*e->shadow_root());
+}
 
 }  // namespace
 
-std::unique_ptr<BlockBox> build_box_tree(const dom::Document& document, const css::StyleMap& styles) {
+std::unique_ptr<BlockBox> build_box_tree(dom::Document& document, const css::StyleMap& styles,
+                                         std::unique_ptr<BlockBox> old) {
     const dom::Element* root = document.document_element();
-    if (!root || styles.at(root)->display == Display::None) return nullptr;
-    return Builder(styles).block_for(*root, {}, nullptr);
+    std::unique_ptr<BlockBox> tree;
+    if (root && styles.at(root)->display != Display::None) tree = Builder(styles, old).block_for(*root, {}, nullptr);
+    if (tree) {
+        tree->parent = nullptr;
+        link_parents(*tree);
+    }
+    clear_flags(document);
+    return tree;
+}
+
+paint::Rect page_rect(const BlockBox& box) {
+    paint::Rect r{box.x, box.y, box.width, box.height};
+    for (const BlockBox* p = box.parent; p; p = p->parent) {
+        r.x += p->x;
+        r.y += p->y;
+    }
+    return r;
 }
 
 }  // namespace layout

@@ -220,7 +220,7 @@ private:
     double line_hypothetical(const FlexLine& line) {
         double sum = 0;
         for (const Item* item : line.items) sum += item->outer_main(item->hypothetical);
-        return sum + main_gap_ * std::max<double>(0, line.items.size() - 1);
+        return sum + main_gap_ * std::max(0.0, static_cast<double>(line.items.size()) - 1);
     }
 
     void collect_lines() {
@@ -243,7 +243,7 @@ private:
 
     // 9.7, with its freezing loop.
     void resolve_flexible_lengths(FlexLine& line, double container_main) {
-        double gaps = main_gap_ * std::max<double>(0, line.items.size() - 1);
+        double gaps = main_gap_ * std::max(0.0, static_cast<double>(line.items.size()) - 1);
         double hypothetical_sum = gaps;
         for (Item* item : line.items) hypothetical_sum += item->outer_main(item->hypothetical);
         bool grow = hypothetical_sum < container_main;
@@ -357,7 +357,7 @@ private:
         Alignment a = s_.align_content;
         if (!cross_definite_ || s_.flex_wrap == css::FlexWrap::Nowrap) return;
         if (a != Alignment::Stretch && a != Alignment::Normal) return;
-        double used = cross_gap_ * std::max<double>(0, lines_.size() - 1);
+        double used = cross_gap_ * std::max(0.0, static_cast<double>(lines_.size()) - 1);
         for (const FlexLine& line : lines_) used += line.cross;
         double extra = *cross_definite_ - used;
         if (extra > 0)
@@ -384,7 +384,7 @@ private:
 
     // justify-content, after auto margins take any free space.
     void align_main(FlexLine& line, double container_main) {
-        double used = main_gap_ * std::max<double>(0, line.items.size() - 1);
+        double used = main_gap_ * std::max(0.0, static_cast<double>(line.items.size()) - 1);
         int auto_margins = 0;
         for (Item* item : line.items) {
             used += item->outer_main(item->target);
@@ -435,13 +435,13 @@ private:
 
     double container_cross_size() {
         if (cross_definite_) return *cross_definite_;
-        double sum = cross_gap_ * std::max<double>(0, lines_.size() - 1);
+        double sum = cross_gap_ * std::max(0.0, static_cast<double>(lines_.size()) - 1);
         for (const FlexLine& line : lines_) sum += line.cross;
         return sum;
     }
 
     void align_lines(double container_cross) {
-        double used = cross_gap_ * std::max<double>(0, lines_.size() - 1);
+        double used = cross_gap_ * std::max(0.0, static_cast<double>(lines_.size()) - 1);
         for (const FlexLine& line : lines_) used += line.cross;
         double free = container_cross - used;
         Alignment a = s_.align_content;

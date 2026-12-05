@@ -9,12 +9,12 @@
 
 namespace bindings {
 
-namespace {
-
-double now_ms() {
+double high_res_now() {
     static auto start = std::chrono::steady_clock::now();
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
 }
+
+namespace {
 
 js::Value target_value(dom::EventTarget* t) { return wrap_value(t, &kInfo_EventTarget); }
 
@@ -94,6 +94,7 @@ void invoke(Event& event, dom::EventTarget& target, bool capturing) {
             // cancels the event.
             auto it = target.handlers.find(l->handler);
             if (it == target.handlers.end() || !js::is_callable(it->second)) continue;
+            if (script_host) script_host->enter_script();
             try {
                 js::Value r = js::call(it->second, this_value, js::Args(&event_value, 1));
                 if (r.is_boolean() && !r.as_boolean() && event.cancelable) event.canceled = true;
@@ -103,6 +104,7 @@ void invoke(Event& event, dom::EventTarget& target, bool capturing) {
         } else {
             event.in_passive_listener = l->passive;
             js::Value callback = l->callback;
+            if (script_host) script_host->enter_script();
             try {
                 if (js::is_callable(callback)) {
                     js::call(callback, this_value, js::Args(&event_value, 1));
@@ -116,6 +118,7 @@ void invoke(Event& event, dom::EventTarget& target, bool capturing) {
             }
             event.in_passive_listener = false;
         }
+        if (script_host) script_host->leave_script();
         if (event.stop_immediate) return;
     }
 }
@@ -136,7 +139,7 @@ Event* make_event(const InterfaceInfo* info, const std::u16string& type, bool bu
     e->type = type;
     e->bubbles = bubbles;
     e->cancelable = cancelable;
-    e->time_stamp = now_ms();
+    e->time_stamp = high_res_now();
     return e;
 }
 

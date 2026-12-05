@@ -6,7 +6,6 @@
 #include <functional>
 #include <optional>
 #include <string>
-#include <unordered_set>
 #include <vector>
 
 namespace js {
@@ -129,14 +128,11 @@ public:
     using RootTracer = std::function<void(Tracer&)>;
     int add_roots(RootTracer tracer);
     void remove_roots(int id);
-    // For scanning stacks: whether an address is a cell's.
-    bool is_cell(const void* p) const { return live_.count(reinterpret_cast<uintptr_t>(p)) != 0; }
 
     size_t size() const { return cells_.size(); }
 
 private:
     std::vector<Cell*> cells_;
-    std::unordered_set<uintptr_t> live_;
     std::vector<std::pair<int, RootTracer>> roots_;
     int next_root_ = 0;
     size_t allocated_ = 0;

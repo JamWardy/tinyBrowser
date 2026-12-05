@@ -29,8 +29,6 @@ void Heap::remove_roots(int id) {
 }
 
 void Heap::collect() {
-    live_.clear();
-    for (Cell* c : cells_) live_.insert(reinterpret_cast<uintptr_t>(c));
     Tracer tracer;
     for (auto& [id, root] : roots_) root(tracer);
     trace_value_lists(tracer);
@@ -56,7 +54,6 @@ void Heap::collect() {
         }
     }
     cells_ = std::move(kept);
-    live_.clear();
     allocated_ = 0;
     threshold_ = std::max<size_t>(100000, cells_.size());
 }

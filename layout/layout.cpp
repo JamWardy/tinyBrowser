@@ -66,7 +66,6 @@ LineMetrics line_metrics(const css::ComputedStyle& s) {
     return {m.ascent + half_leading, m.descent + half_leading};
 }
 
-
 // ---- Inline content ------------------------------------------------------
 
 // Whitespace processing's first phase turns inline content into atoms:
@@ -393,7 +392,9 @@ private:
 
         // text-align: the room left on the line goes before the content,
         // or between words for justify (but not on a block's last line).
-        double free = width_ - x_;
+        // A line too long for its box is start-aligned, overflowing at the
+        // end (CSS Text 3 section 6.1).
+        double free = std::max(0.0, width_ - x_);
         double shift = 0;
         using A = css::TextAlign;
         A align = box_.style->text_align;
@@ -468,7 +469,7 @@ private:
 public:
     static std::optional<double> last_baseline(const BlockBox& box) {
         // An inline table's baseline is its first row's.
-        if (box.table_role == BlockBox::TableRole::Wrapper) return box.own_baseline;
+        if (box.table_part<BlockBox::TableWrapper>()) return box.own_baseline;
         if (!box.lines.empty()) return box.lines.back().baseline;
         if (box.own_baseline && box.children.empty()) return box.own_baseline;
         for (auto it = box.children.rbegin(); it != box.children.rend(); ++it)
@@ -794,9 +795,102 @@ ContentResult layout_contents(BlockBox& box, std::optional<double> content_heigh
     return {y + pending.value(), through_top, std::nullopt, false};
 }
 
+namespace {
+
+LayoutCache& cache_of(const BlockBox& box) {
+    if (!box.layout_cache) box.layout_cache = std::make_shared<LayoutCache>();
+    return *box.layout_cache;
+}
+
+// A table moves its cells' contents after laying them out, so a cell's
+// fields aren't its layout's result.
+bool cacheable(const BlockBox& box) { return !box.table_part<BlockBox::TableCell>(); }
+// A table sets its parts' fields itself, so only its current result is
+// good.
+bool restorable(const BlockBox& box) { return !box.table_part<BlockBox::TableWrapper>(); }
+
+BlockResult lay_out(BlockBox& box, double cb_width, std::optional<double> cb_height, bool new_context,
+                    const SizeOverride* size);
+
+BlockResult layout_for(BlockBox& box, const LayoutKey& key) {
+    return layout_block(box, key.cb_width, key.cb_height, key.new_context, key.size ? &*key.size : nullptr);
+}
+
+// The boxes a box places: its children and the atomic inlines on its
+// lines.
+template <typename F>
+void each_placed(BlockBox& box, F f) {
+    for (auto& child : box.children) f(*child);
+    for (auto& line : box.lines)
+        for (BlockBox* atomic : line.atomics) f(*atomic);
+}
+
+void store(BlockBox& box, const LayoutKey& key, const BlockResult& result) {
+    LayoutEntry e{key, result, box.width, box.height, box.margin, box.border, box.padding, box.lines,
+                  box.inline_pieces, box.marker, box.own_baseline, {}};
+    bool complete = true;
+    each_placed(box, [&](BlockBox& b) {
+        std::optional<LayoutKey> k = b.layout_cache ? b.layout_cache->current : std::nullopt;
+        complete = complete && k;
+        e.placed.push_back({&b, b.x, b.y, k});
+    });
+    if (!complete) return;
+    auto& entries = cache_of(box).entries;
+    std::erase_if(entries, [&](const LayoutEntry& old) { return old.key == key; });
+    entries.insert(entries.begin(), std::move(e));
+    if (entries.size() > 4) entries.pop_back();
+}
+
+// Puts an earlier result back: the box's own fields, where it placed
+// each box, and each of those put back to its own inputs then.
+void restore(BlockBox& box, const LayoutEntry& e) {
+    box.width = e.width;
+    box.height = e.height;
+    box.margin = e.margin;
+    box.border = e.border;
+    box.padding = e.padding;
+    box.lines = e.lines;
+    box.inline_pieces = e.inline_pieces;
+    box.marker = e.marker;
+    box.own_baseline = e.own_baseline;
+    for (const Placement& p : e.placed) {
+        p.box->x = p.x;
+        p.box->y = p.y;
+        if (cache_of(*p.box).current != p.key) layout_for(*p.box, *p.key);
+    }
+}
+
+}  // namespace
+
 BlockResult layout_block(BlockBox& box, double cb_width, std::optional<double> cb_height, bool new_context,
                          const SizeOverride* size) {
-    if (box.table_role == BlockBox::TableRole::Wrapper) return layout_table(box, cb_width, cb_height, size);
+    if (!cacheable(box)) return lay_out(box, cb_width, cb_height, new_context, size);
+    LayoutKey key{cb_width, cb_height, new_context, size ? std::optional<SizeOverride>(*size) : std::nullopt};
+    LayoutCache& cache = cache_of(box);
+    if (cache.current == key) return cache.current_result;
+    for (const LayoutEntry& e : cache.entries)
+        if (e.key == key) {
+            BlockResult result = e.result;
+            restore(box, e);
+            cache.current = key;
+            cache.current_result = result;
+            return result;
+        }
+    // Laid out afresh, its fields mean nothing until it's done.
+    cache.current.reset();
+    BlockResult result = lay_out(box, cb_width, cb_height, new_context, size);
+    cache.current = key;
+    cache.current_result = result;
+    if (restorable(box)) store(box, key, result);
+    return result;
+}
+
+namespace {
+
+BlockResult lay_out(BlockBox& box, double cb_width, std::optional<double> cb_height, bool new_context,
+                    const SizeOverride* size) {
+    if (box.table_part<BlockBox::TableWrapper>()) return layout_table(box, cb_width, cb_height, size);
+    if (is_replaced(box)) return layout_replaced(box, cb_width, cb_height, size);
     const auto& s = *box.style;
     box.lines.clear();
     box.inline_pieces.clear();
@@ -910,10 +1004,45 @@ BlockResult layout_block(BlockBox& box, double cb_width, std::optional<double> c
     return result;
 }
 
+}  // namespace
+
 // ---- Intrinsic widths --------------------------------------------------------
 
+namespace {
+Intrinsic measure_intrinsic(const BlockBox& box, bool use_width);
+}
+
 Intrinsic intrinsic_widths(const BlockBox& box, bool use_width) {
-    if (box.table_role == BlockBox::TableRole::Wrapper) return table_intrinsic_widths(box);
+    auto& kept = cache_of(box).intrinsic[use_width];
+    if (!kept) {
+        Intrinsic in = measure_intrinsic(box, use_width);
+        const auto& s = *box.style;
+        // Its contributions keep to its min-width and max-width, as
+        // Blink's min-content and max-content contributions do.
+        if (use_width && !is_replaced(box) && !box.table_part<BlockBox::TableWrapper>()) {
+            double frame = s.border_width[kLeft] + s.border_width[kRight];
+            for (int side : {kLeft, kRight})
+                if (auto* px = std::get_if<css::Px>(&s.padding[side])) frame += px->v;
+            auto border_box = [&](double v) { return s.box_sizing == css::BoxSizing::BorderBox ? v : v + frame; };
+            if (auto* max = std::get_if<css::Px>(&s.max_width)) {
+                in.min = std::min(in.min, border_box(max->v));
+                in.max = std::min(in.max, border_box(max->v));
+            }
+            if (auto* min = std::get_if<css::Px>(&s.min_width)) {
+                in.min = std::max(in.min, border_box(min->v));
+                in.max = std::max(in.max, border_box(min->v));
+            }
+        }
+        kept = {in.min, in.max};
+    }
+    return {kept->first, kept->second};
+}
+
+namespace {
+
+Intrinsic measure_intrinsic(const BlockBox& box, bool use_width) {
+    if (box.table_part<BlockBox::TableWrapper>()) return table_intrinsic_widths(box);
+    if (is_replaced(box)) return replaced_intrinsic_widths(box, use_width);
     const auto& s = *box.style;
     if (is_flex_container(box) || is_grid_container(box)) {
         Intrinsic content = is_flex_container(box) ? flex_intrinsic_widths(box) : grid_intrinsic_widths(box);
@@ -959,11 +1088,15 @@ Intrinsic intrinsic_widths(const BlockBox& box, bool use_width) {
             else if (auto* e = std::get_if<EdgeEnd>(&a)) w = e->edge ? inline_edge(*e->box, kRight, 0) : 0;
             else if (auto* at = std::get_if<AtomicAtom>(&a)) {
                 Intrinsic c = intrinsic_widths(*at->box);
-                result.min = std::max(result.min, piece);
+                line += c.max;
+                // A line may break around it only where the block's
+                // white-space lets it wrap.
+                if (!wraps(box.style->white_space)) {
+                    piece += c.min;
+                    continue;
+                }
+                result.min = std::max({result.min, piece, c.min});
                 piece = 0;
-                w = c.max;
-                result.min = std::max(result.min, c.min);
-                line += w;
                 continue;
             }
             if (forced) {
@@ -986,28 +1119,7 @@ Intrinsic intrinsic_widths(const BlockBox& box, bool use_width) {
     return {result.min + frame, result.max + frame};
 }
 
-// ---- Moving to page coordinates ---------------------------------------------
-
-void to_page(BlockBox& box, double parent_x, double parent_y) {
-    box.x += parent_x;
-    box.y += parent_y;
-    for (auto& line : box.lines) {
-        line.top += box.y;
-        line.baseline += box.y;
-        for (auto& f : line.fragments) f.x += box.x;
-        for (BlockBox* atomic : line.atomics) to_page(*atomic, box.x, box.y);
-    }
-    for (auto& piece : box.inline_pieces) {
-        piece.rect.x += box.x;
-        piece.rect.y += box.y;
-    }
-    if (box.marker) {
-        box.marker->x += box.x;
-        box.marker->baseline += box.y;
-    }
-    for (auto& child : box.children) to_page(*child, box.x, box.y);
-    for (auto& column : box.table_columns) to_page(*column, box.x, box.y);
-}
+}  // namespace
 
 }  // namespace internal
 
@@ -1017,7 +1129,6 @@ void layout_tree(BlockBox& root, double viewport_width, double viewport_height) 
     layout_block(root, viewport_width, viewport_height, true);
     root.x = root.margin[kLeft];
     root.y = root.margin[kTop];
-    to_page(root, 0, 0);
 }
 
 }  // namespace layout

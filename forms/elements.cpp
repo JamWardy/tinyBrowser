@@ -171,7 +171,7 @@ const std::u32string& TextControl::text() const {
 }
 
 void TextControl::set_text(std::u32string text, bool by_user) {
-    if (text_) text_->data = std::move(text);
+    if (text_) text_->set_data(std::move(text));
     if (by_user) edited_by_user_ = dirty_value_ = true;
 }
 
@@ -475,7 +475,7 @@ void SelectElement::select_by_user(OptionElement* option) {
 void SelectElement::update_label() {
     if (!label_) return;
     OptionElement* option = selected_option();
-    label_->data = option ? option->label() : U"";
+    label_->set_data(option ? option->label() : U"");
 }
 
 void SelectElement::build_shadow_tree() {

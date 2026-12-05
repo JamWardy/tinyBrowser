@@ -85,6 +85,11 @@ public:
     double scroll_x = 0, scroll_y = 0;
 
     const dom::Element* inner_editor() const { return inner_editor_; }
+    // Scrolled: its inner editor's box is laid out again, as its lines
+    // are drawn at the scroll offsets.
+    void scroll_changed() {
+        if (inner_editor_) inner_editor_->set_needs_reattach();
+    }
     bool placeholder_shown() const;
     virtual bool single_line() const = 0;
     bool read_only() const;

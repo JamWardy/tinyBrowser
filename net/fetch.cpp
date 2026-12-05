@@ -430,6 +430,9 @@ Response fetch(Request request, const BlobStore& blobs) {
         } else if (request.mode == Mode::NoCors) {
             tainting = Tainting::Opaque;
         } else {
+            // Only HTTP(S) can be fetched across origins with CORS.
+            if (current.scheme != "http" && current.scheme != "https")
+                throw NetworkError("a cross-origin " + current.scheme + ": URL can't be fetched with CORS");
             tainting = Tainting::Cors;
             std::string url = current.serialise();
             std::vector<std::string> unsafe = cors_unsafe_request_header_names(request.headers);

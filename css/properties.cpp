@@ -1540,6 +1540,8 @@ int property_count() { return static_cast<int>(table().size()); }
 
 bool is_inherited(PropertyId id) { return table()[id].inherited; }
 
+std::u32string_view property_name(PropertyId id) { return table()[id].name; }
+
 void apply(PropertyId id, const Specified& value, ComputedStyle& style, const ComputeContext& context) {
     table()[id].apply(value, style, context);
 }
@@ -1559,6 +1561,17 @@ void apply_initial(PropertyId id, ComputedStyle& style, const ComputeContext& co
 
 void apply_inherited(PropertyId id, ComputedStyle& style, const ComputedStyle& parent) {
     table()[id].copy(style, parent);
+}
+
+bool inherited_equal(const ComputedStyle& a, const ComputedStyle& b) {
+    if (!(a.custom == b.custom)) return false;
+    ComputedStyle x, y;
+    for (PropertyId id = 0; id < property_count(); id++) {
+        if (!table()[id].inherited) continue;
+        table()[id].copy(x, a);
+        table()[id].copy(y, b);
+    }
+    return x == y;
 }
 
 }  // namespace css

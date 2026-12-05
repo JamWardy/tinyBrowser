@@ -25,27 +25,28 @@ bool inside(double x, double y, double left, double top, double width, double he
     return x >= left && x < left + width && y >= top && y < top + height;
 }
 
-const dom::Node* hit(const BlockBox& box, double x, double y) {
+// at is the box's border box's top left on the page.
+const dom::Node* hit(const BlockBox& box, double ax, double ay, double x, double y) {
     // A box that clips hides what's outside its padding box.
     if (clips(box) &&
-        !inside(x, y, box.x + box.border[kLeft], box.y + box.border[kTop],
+        !inside(x, y, ax + box.border[kLeft], ay + box.border[kTop],
                 box.width - box.border[kLeft] - box.border[kRight], box.height - box.border[kTop] - box.border[kBottom]))
-        return box.element && inside(x, y, box.x, box.y, box.width, box.height) ? box.element : nullptr;
+        return box.element && inside(x, y, ax, ay, box.width, box.height) ? box.element : nullptr;
     // Later boxes are drawn over earlier ones, so they're tried first.
     for (auto it = box.children.rbegin(); it != box.children.rend(); ++it)
-        if (const dom::Node* n = hit(**it, x, y)) return n;
+        if (const dom::Node* n = hit(**it, ax + (*it)->x, ay + (*it)->y, x, y)) return n;
     for (const Line& line : box.lines) {
         for (const BlockBox* atomic : line.atomics)
-            if (const dom::Node* n = hit(*atomic, x, y)) return n;
-        if (y < line.top || y >= line.top + line.height) continue;
+            if (const dom::Node* n = hit(*atomic, ax + atomic->x, ay + atomic->y, x, y)) return n;
+        if (y < ay + line.top || y >= ay + line.top + line.height) continue;
         for (const TextFragment& f : line.fragments)
-            if (x >= f.x && x < f.x + f.width && f.run->node) return f.run->node;
+            if (x >= ax + f.x && x < ax + f.x + f.width && f.run->node) return f.run->node;
     }
-    if (box.element && inside(x, y, box.x, box.y, box.width, box.height)) return box.element;
+    if (box.element && inside(x, y, ax, ay, box.width, box.height)) return box.element;
     return nullptr;
 }
 
-double content_left(const BlockBox& box) { return box.x + box.border[kLeft] + box.padding[kLeft]; }
+double content_left(const BlockBox& box) { return box.border[kLeft] + box.padding[kLeft]; }
 
 double prefix_width(const TextFragment& f, size_t count) {
     return platform::text_width(f.font, std::u32string_view(f.text).substr(0, count));
@@ -63,7 +64,7 @@ double x_of(const BlockBox& editor, const Line& line, size_t offset) {
 
 }  // namespace
 
-const dom::Node* node_at(const BlockBox& root, double x, double y) { return hit(root, x, y); }
+const dom::Node* node_at(const BlockBox& root, double x, double y) { return hit(root, root.x, root.y, x, y); }
 
 const BlockBox* box_for(const BlockBox& box, const dom::Element& element) {
     if (box.element == &element) return &box;
@@ -75,10 +76,13 @@ const BlockBox* box_for(const BlockBox& box, const dom::Element& element) {
     return nullptr;
 }
 
-CaretRect caret_rect(const BlockBox& editor, size_t offset) {
+namespace {
+
+// The editor functions work relative to the editor's border box, and
+// take and give page coordinates.
+CaretRect caret_in(const BlockBox& editor, size_t offset) {
     double height = internal::line_height_of(*editor.style);
-    if (editor.lines.empty())
-        return {content_left(editor), editor.y + editor.border[kTop] + editor.padding[kTop], height};
+    if (editor.lines.empty()) return {content_left(editor), editor.border[kTop] + editor.padding[kTop], height};
     // The last line starting at or before it: after a wrap, the caret
     // goes at the start of the next line.
     const Line* line = &editor.lines.front();
@@ -89,8 +93,19 @@ CaretRect caret_rect(const BlockBox& editor, size_t offset) {
     return {x_of(editor, *line, offset), line->top, line->height};
 }
 
+}  // namespace
+
+CaretRect caret_rect(const BlockBox& editor, size_t offset) {
+    paint::Rect at = page_rect(editor);
+    CaretRect c = caret_in(editor, offset);
+    return {at.x + c.x, at.y + c.y, c.height};
+}
+
 size_t offset_at(const BlockBox& editor, double x, double y) {
     if (editor.lines.empty()) return 0;
+    paint::Rect at = page_rect(editor);
+    x -= at.x;
+    y -= at.y;
     const Line* line = &editor.lines.back();
     for (const Line& l : editor.lines)
         if (y < l.top + l.height) {
@@ -112,12 +127,13 @@ size_t offset_at(const BlockBox& editor, double x, double y) {
 }
 
 std::vector<paint::Rect> selection_rects(const BlockBox& editor, size_t start, size_t end) {
+    paint::Rect at = page_rect(editor);
     std::vector<paint::Rect> rects;
     for (const Line& line : editor.lines) {
         size_t a = std::max(start, line.text_start), b = std::min(end, line.text_end);
         if (a >= b) continue;
         double x0 = x_of(editor, line, a), x1 = x_of(editor, line, b);
-        rects.push_back({x0, line.top, x1 - x0, line.height});
+        rects.push_back({at.x + x0, at.y + line.top, x1 - x0, line.height});
     }
     return rects;
 }

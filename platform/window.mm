@@ -302,8 +302,10 @@ static UrlBox* g_url_box = nil;
 
 namespace platform {
 
-void run(WindowClient& page) {
-    g_client = &page;
+bool prefers_reduced_motion() { return NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion; }
+
+void run(WindowClient& client) {
+    g_client = &client;
     @autoreleasepool {
         NSApplication* app = [NSApplication sharedApplication];
         [app setActivationPolicy:NSApplicationActivationPolicyRegular];

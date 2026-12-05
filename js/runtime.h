@@ -52,6 +52,7 @@ public:
     Object* regexp_prototype = nullptr;
     Object* regexp_constructor = nullptr;
     Object* date_prototype = nullptr;
+    Object* date_time_format_prototype = nullptr;
     Object* map_prototype = nullptr;
     Object* set_prototype = nullptr;
     Object* weakmap_prototype = nullptr;

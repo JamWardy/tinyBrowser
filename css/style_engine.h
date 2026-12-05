@@ -1,0 +1,67 @@
+#pragma once
+
+// Keeping every element's style up to date as the document changes, as
+// Blink's StyleEngine does: invalidation sets, the nodes' dirty flags,
+// and recalc (DESIGN.md, "Updating the page").
+
+#include <map>
+#include <set>
+#include <unordered_map>
+
+#include "css/cascade.h"
+#include "css/selectors.h"
+
+namespace css {
+
+// What a change to one feature (a class, an id, an attribute or a
+// pseudo-class's state) invalidates, as Blink's InvalidationSet.
+struct InvalidationSet {
+    bool self = false;
+    // Descendants: all of them, or those with one of these features.
+    bool whole_subtree = false;
+    std::set<std::u32string> classes, ids, tags, attributes;
+    // Following siblings, and their subtrees.
+    bool siblings = false, sibling_subtrees = false;
+};
+
+class StyleEngine : public dom::ChangeObserver {
+public:
+    explicit StyleEngine(dom::Document& document);
+    ~StyleEngine() override;
+
+    // Brings every element's style up to date, marking the boxes of
+    // those whose style changed for rebuilding.
+    void update(const std::vector<const StyleSheet*>& sheets, double viewport_width, double viewport_height);
+    const StyleMap& styles() const { return styles_; }
+
+    void attribute_changed(dom::Element& element, const std::u32string& name,
+                           const std::optional<std::u32string>& old_value) override;
+    void child_inserted(dom::Node& parent, dom::Node& child) override;
+    void child_removed(dom::Node& parent) override;
+    void text_changed(dom::Text& text) override;
+
+private:
+    enum class Propagate { None, Children, Descendants };
+
+    void collect_features(const std::vector<const StyleSheet*>& sheets);
+    void add_selector(const ComplexSelector& selector);
+    void invalidate(dom::Element& element, const InvalidationSet& set);
+    void children_changed(dom::Node& parent);
+    void poll_states();
+    void recalc(dom::Element& element, const ComputedStyle& parent, Propagate propagate);
+
+    dom::Document& document_;
+    StyleMap styles_;
+    bool styled_ = false;  // whether the first update has run
+    std::vector<const StyleSheet*> sheets_;
+    double viewport_width_ = 0, viewport_height_ = 0;
+
+    std::unordered_map<std::u32string, InvalidationSet> by_class_, by_id_, by_attribute_;
+    std::map<PseudoClass::Kind, InvalidationSet> by_pseudo_;
+    MatchRecord record_;
+    // Each element's states of the pseudo-classes the sheets use, as
+    // they were at the last update.
+    std::unordered_map<const dom::Element*, uint32_t> states_;
+};
+
+}  // namespace css

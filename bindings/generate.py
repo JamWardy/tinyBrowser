@@ -677,6 +677,9 @@ class Generator:
                 c.append("        return %s;" % self.to_value(g.type, "r"))
                 c.append("    };")
                 c.append("    kInfo_%s.length = [](dom::ScriptWrappable* self) -> uint32_t { return %s_get_length(*static_cast<%s*>(self)); };" % (name, name, impl))
+                # Web IDL 3.7.9: an indexed getter makes it iterable as an array is.
+                if not any(m.kind == "iterable" for m in d.members):
+                    c.append("    proto->define(js::symbols().iterator, js::current_realm()->array_prototype->get(PropertyKey(u\"values\")), js::kWritable | js::kConfigurable);")
                 if not g.name:
                     h.append("%s %s_indexed_get(%s& self, uint32_t index);" % (self.cpp(g.type), name, impl))
             else:

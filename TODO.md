@@ -299,19 +299,19 @@ Described in `DESIGN.md`'s [The URL box](DESIGN.md#the-url-box):
 
 - [x] Design it in `DESIGN.md`, after reading Blink's style
       invalidation, style recalc and LayoutNG's layout cache
-- [ ] Style marked dirty by DOM changes, with Blink's invalidation sets
+- [x] Style marked dirty by DOM changes, with Blink's invalidation sets
       for class, id and attribute changes, and only marked subtrees
       restyled
-- [ ] Custom properties shared between parent and child, as Blink's
+- [x] Custom properties shared between parent and child, as Blink's
       `StyleInheritedVariables`
-- [ ] The box tree kept between frames, rebuilt only under restyled
+- [x] The box tree kept between frames, rebuilt only under restyled
       elements
-- [ ] Boxes marked as needing layout, and each box's last result
+- [x] Boxes marked as needing layout, and each box's last result
       reused when its constraints are the same and nothing inside
       changed
-- [ ] Box positions relative to their parent, in layout, paint and hit
+- [x] Box positions relative to their parent, in layout, paint and hit
       testing
-- [ ] Try it by hand: every shop page, typing in a field, and the
+- [x] Try it by hand: every shop page, typing in a field, and the
       home page's load time measured against stage 12's
 
 ## Stage 14: positioning

@@ -136,6 +136,9 @@ js::Object* to_object_argument(js::Value v, const char* where, int position);
 [[noreturn]] void throw_argument_type(const char* where, int position, const char16_t* type);
 [[noreturn]] void throw_dom_exception(const std::u16string& name, const std::u16string& message);
 
+// Milliseconds since the page's clock started: events' timeStamp.
+double high_res_now();
+
 template <typename T>
 T* this_impl(js::Value self, const InterfaceInfo* info, const char* member);
 dom::ScriptWrappable* this_impl_raw(js::Value self, const InterfaceInfo* info, const char* member);

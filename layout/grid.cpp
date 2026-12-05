@@ -74,7 +74,7 @@ Track make_track(const css::TrackSize& size, std::optional<double> basis) {
     t.max = resolve_breadth(size.max, basis);
     if (size.fit_content) {
         if (auto* px = std::get_if<css::Px>(&*size.fit_content)) t.fit_content = px->v;
-        else if (basis) t.fit_content = std::get<css::Percent>(*size.fit_content).v * *basis / 100;
+        else if (basis) t.fit_content = resolve(*size.fit_content, *basis);
     }
     return t;
 }
@@ -702,7 +702,7 @@ private:
 
         // 11.6: maximize tracks.
         auto used = [&] {
-            double sum = gap * std::max<double>(0, tracks.size() - 1);
+            double sum = gap * std::max(0.0, static_cast<double>(tracks.size()) - 1);
             for (const Track& t : tracks) sum += t.base;
             return sum;
         };
@@ -756,7 +756,7 @@ private:
                           double gap) {
         std::set<size_t> inflexible;
         for (;;) {
-            double leftover = space - gap * std::max<double>(0, which.size() - 1);
+            double leftover = space - gap * std::max(0.0, static_cast<double>(which.size()) - 1);
             double factors = 0;
             for (size_t i : which) {
                 if (tracks[i].flexible() && !inflexible.count(i)) factors += tracks[i].max.value;
@@ -926,7 +926,7 @@ private:
     double columns_total() const { return total(axes_[kColumns]); }
     double rows_total() const { return total(axes_[kRows]); }
     static double total(const Axis& a) {
-        double sum = a.gap * std::max<double>(0, a.tracks.size() - 1);
+        double sum = a.gap * std::max(0.0, static_cast<double>(a.tracks.size()) - 1);
         for (const Track& t : a.tracks) sum += t.base;
         return sum;
     }

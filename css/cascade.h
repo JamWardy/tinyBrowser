@@ -49,10 +49,12 @@ const StyleSheet& user_agent_style_sheet();
 
 using StyleMap = std::unordered_map<const dom::Element*, std::unique_ptr<ComputedStyle>>;
 
-// Every element's computed style, from the default style sheet, its
+// An element's computed style, from the default style sheet, its
 // presentational hints, the page's style sheets in order, and its style
-// attribute.
-StyleMap compute_styles(const dom::Document& document, const std::vector<StyleSheet>& author_sheets,
-                        double viewport_width, double viewport_height);
+// attribute. The root's own font size is used for rem, and its own
+// parent is an initial style.
+std::unique_ptr<ComputedStyle> compute_style(const dom::Element& element, const ComputedStyle& parent,
+                                             const std::vector<const StyleSheet*>& author_sheets,
+                                             double root_font_size, double viewport_width, double viewport_height);
 
 }  // namespace css

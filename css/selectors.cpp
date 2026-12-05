@@ -338,7 +338,10 @@ const dom::Element* parent_element(const dom::Element& e) {
 struct Position {
     int before = 0, after = 0;
 };
+MatchRecord* record = nullptr;
+
 Position position(const dom::Element& e, bool same_type) {
+    if (record && e.parent()) record->children_affected.insert(e.parent());
     Position p;
     if (!e.parent()) return p;
     bool seen = false;
@@ -422,6 +425,7 @@ bool matches_simple(const SimpleSelector& simple, const dom::Element& e) {
     switch (p.kind) {
     case K::Root: return e.parent() && e.parent()->type() == dom::Node::Type::Document;
     case K::Empty:
+        if (record) record->affected_by_empty.insert(&e);
         for (const dom::Node* child : e.children()) {
             if (child->as_element()) return false;
             if (child->type() == dom::Node::Type::Text && !static_cast<const dom::Text*>(child)->data.empty())
@@ -483,6 +487,7 @@ bool matches_from(const ComplexSelector& s, size_t i, const dom::Element& e) {
     case C::NextSibling:
     case C::SubsequentSibling: {
         if (!e.parent()) return false;
+        if (record) record->children_affected.insert(e.parent());
         const auto& siblings = e.parent()->children();
         auto it = std::find(siblings.begin(), siblings.end(), &e);
         while (it != siblings.begin()) {
@@ -509,6 +514,8 @@ Specificity max_specificity(const SelectorList& list) {
 std::optional<SelectorList> parse_selector_list(const std::vector<ComponentValue>& prelude) {
     return SelectorParser::list(prelude, false);
 }
+
+void set_match_record(MatchRecord* r) { record = r; }
 
 bool matches(const ComplexSelector& selector, const dom::Element& element, bool user_agent) {
     const dom::Element* host = element.shadow_host();

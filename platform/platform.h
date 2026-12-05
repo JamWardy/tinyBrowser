@@ -4,6 +4,7 @@
 // platform/*.mm include Cocoa.
 
 #include <functional>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>

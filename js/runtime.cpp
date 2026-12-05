@@ -38,7 +38,7 @@ void Realm::trace(Tracer& t) {
                       generator_function_prototype, generator_prototype, async_function_prototype,
                       async_generator_function_prototype, async_generator_prototype,
                       async_from_sync_iterator_prototype, promise_prototype, promise_constructor, regexp_prototype,
-                      regexp_constructor, date_prototype, map_prototype, set_prototype, weakmap_prototype,
+                      regexp_constructor, date_prototype, date_time_format_prototype, map_prototype, set_prototype, weakmap_prototype,
                       weakset_prototype, object_constructor, array_constructor, throw_type_error,
                       array_prototype_values})
         t.mark(o);

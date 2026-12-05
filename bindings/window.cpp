@@ -391,7 +391,7 @@ js::Value Window_fetch(Window& self, js::Value input, const dict::RequestInit& i
             }
             bool has_type = false;
             for (auto& [k, v] : headers.list) has_type = has_type || k == u"content-type";
-            if (!has_type) headers.append(u"Content-Type", type);
+            if (!has_type && !type.empty()) headers.append(u"Content-Type", type);
         }
         for (auto& [k, v] : headers.list) request.headers.push_back({js::to_utf8(k), js::to_utf8(v)});
         ScriptHost* p = self.script_host;
