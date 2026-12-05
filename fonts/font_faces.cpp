@@ -28,7 +28,7 @@ void set_current(FontFaces* faces) { g_current = faces; }
 
 paint::FontId font_of(const css::ComputedStyle& s) {
     if (g_current) return g_current->font_for(s);
-    return platform::font_for(s.font_family, s.font_size, s.font_weight, s.italic, false);
+    return platform::font_for(s.font_family, s.font_size, s.font_weight, s.italic, false, s.font_variant_numeric);
 }
 
 void FontFaces::update(const std::vector<const css::StyleSheet*>& sheets) {
@@ -174,7 +174,7 @@ std::optional<paint::FontId> FontFaces::family_font(const css::ComputedStyle& s,
         Face* face = family.generic ? nullptr : match(family.name, s.font_weight, s.italic);
         if (!face) {
             if (family.generic || platform::family_installed(family.name))
-                return platform::font_for({family}, s.font_size, s.font_weight, s.italic, hidden);
+                return platform::font_for({family}, s.font_size, s.font_weight, s.italic, hidden, s.font_variant_numeric);
             continue;
         }
         if (face->state == State::Unloaded)
@@ -184,7 +184,7 @@ std::optional<paint::FontId> FontFaces::family_font(const css::ComputedStyle& s,
             // The weight axis is set within the face's weight range.
             int weight = s.font_weight;
             if (face->rule.weight) weight = std::clamp(weight, face->rule.weight->first, face->rule.weight->second);
-            return platform::web_font_for(*face->web_font, s.font_size, weight);
+            return platform::web_font_for(*face->web_font, s.font_size, weight, s.font_variant_numeric);
         }
         if (face->state == State::Failed) continue;
         // Loading: the rest of the families stand in, invisible in the
@@ -196,7 +196,8 @@ std::optional<paint::FontId> FontFaces::family_font(const css::ComputedStyle& s,
         }
         auto fallback = family_font(s, i + 1, hidden || p == Period::Block);
         return fallback ? *fallback
-                        : platform::font_for({}, s.font_size, s.font_weight, s.italic, hidden || p == Period::Block);
+                        : platform::font_for({}, s.font_size, s.font_weight, s.italic, hidden || p == Period::Block,
+                                             s.font_variant_numeric);
     }
     return std::nullopt;
 }
@@ -204,11 +205,11 @@ std::optional<paint::FontId> FontFaces::family_font(const css::ComputedStyle& s,
 paint::FontId FontFaces::font_for(const css::ComputedStyle& s) {
     std::vector<std::u32string> families;
     for (const auto& f : s.font_family) families.push_back((f.generic ? U"g:" : U"n:") + f.name);
-    auto key = std::make_tuple(std::move(families), s.font_size, s.font_weight, s.italic);
+    auto key = std::make_tuple(std::move(families), s.font_size, s.font_weight, s.italic, s.font_variant_numeric);
     if (auto it = cache_.find(key); it != cache_.end()) return it->second;
     auto font = family_font(s, 0, false);
     paint::FontId id =
-        font ? *font : platform::font_for({}, s.font_size, s.font_weight, s.italic, false);
+        font ? *font : platform::font_for({}, s.font_size, s.font_weight, s.italic, false, s.font_variant_numeric);
     cache_[key] = id;
     return id;
 }

@@ -230,11 +230,20 @@ void draw_control(CGContextRef context, const paint::DrawControl& c) {
     CGPathRef path = c.kind == Kind::Radio ? CGPathCreateWithEllipseInRect(box, nullptr)
                                            : CGPathCreateWithRoundedRect(box, 2, 2, nullptr);
     if (c.checked) {
-        set_fill_ns(context, NSColor.controlAccentColor);
+        // accent-color's, else the system's, with a mark that shows on
+        // it: white, or black on a light accent, as Chrome picks.
+        double mark = 1;
+        if (c.accent) {
+            set_fill(context, *c.accent);
+            double luminance = (0.2126 * c.accent->r + 0.7152 * c.accent->g + 0.0722 * c.accent->b) / 255;
+            if (luminance > 0.6) mark = 0;
+        } else {
+            set_fill_ns(context, NSColor.controlAccentColor);
+        }
         CGContextAddPath(context, path);
         CGContextFillPath(context);
-        CGContextSetRGBFillColor(context, 1, 1, 1, 1);
-        CGContextSetRGBStrokeColor(context, 1, 1, 1, 1);
+        CGContextSetRGBFillColor(context, mark, mark, mark, 1);
+        CGContextSetRGBStrokeColor(context, mark, mark, mark, 1);
         if (c.kind == Kind::Radio) {
             double dot = size * 0.4;
             CGContextFillEllipseInRect(context, CGRectMake(CGRectGetMidX(box) - dot / 2, CGRectGetMidY(box) - dot / 2,
@@ -277,10 +286,132 @@ void draw_focus_ring(CGContextRef context, const paint::DrawFocusRing& f) {
     CGContextRestoreGState(context);
 }
 
+// The scale from the page's units to CoreGraphics' base space, where a
+// shadow's offset and blur are given, set as drawing starts.
+CGAffineTransform g_to_base;
+
+CGSize base_offset(CGContextRef context, double x, double y) {
+    CGAffineTransform to_base = CGAffineTransformConcat(CGContextGetCTM(context), g_to_base);
+    return CGSizeApplyAffineTransform(CGSizeMake(x, y), to_base);
+}
+double base_length(CGContextRef context, double v) {
+    CGAffineTransform t = CGAffineTransformConcat(CGContextGetCTM(context), g_to_base);
+    return v * std::sqrt(std::fabs(t.a * t.d - t.b * t.c));
+}
+
+// A box-shadow: its shape (the border box, or for an inset one the hole
+// in a frame round the padding box) grown or shrunk by the spread, drawn
+// far off to one side so only its shadow, offset back, lands; outside
+// the border box or inside the padding box. CoreGraphics' blur is
+// CSS's blur radius, as WebKit passes it.
+void draw_shadow(CGContextRef context, const paint::DrawShadow& s) {
+    constexpr double kFar = 100000;
+    CGContextSaveGState(context);
+    double reach = std::fabs(s.x) + std::fabs(s.y) + s.blur * 2 + std::fabs(s.spread) + 1;
+    paint::Rect r = s.rect;
+    CGRect around = CGRectMake(r.x - reach, r.y - reach, r.width + 2 * reach, r.height + 2 * reach);
+    auto grown = [](paint::Rect rect, paint::Radii radii, double by) {
+        paint::Rect g{rect.x - by, rect.y - by, rect.width + 2 * by, rect.height + 2 * by};
+        for (double& radius : radii) radius = radius > 0 ? std::max(0.0, radius + by) : 0;
+        if (g.width < 0) g.width = 0;
+        if (g.height < 0) g.height = 0;
+        return std::pair{g, radii};
+    };
+    paint::Rect padding{r.x + s.border[3], r.y + s.border[0], r.width - s.border[1] - s.border[3],
+                        r.height - s.border[0] - s.border[2]};
+    paint::Radii inner = s.radii;
+    for (int i = 0; i < 4; i++) inner[i] = std::max(0.0, inner[i] - std::max(s.border[i == 0 || i == 3 ? 3 : 1], s.border[i < 2 ? 0 : 2]));
+    CGMutablePathRef clip = CGPathCreateMutable();
+    if (s.inset) {
+        CGPathRef p = rounded_rect(padding, inner);
+        CGPathAddPath(clip, nullptr, p);
+        CGPathRelease(p);
+        CGContextAddPath(context, clip);
+        CGContextClip(context);
+    } else {
+        CGPathAddRect(clip, nullptr, around);
+        CGPathRef p = rounded_rect(r, s.radii);
+        CGPathAddPath(clip, nullptr, p);
+        CGPathRelease(p);
+        CGContextAddPath(context, clip);
+        CGContextEOClip(context);
+    }
+    CGPathRelease(clip);
+    CGColorRef colour = cg_colour(s.colour);
+    CGContextSetShadowWithColor(context, base_offset(context, s.x + kFar, s.y), base_length(context, s.blur), colour);
+    CGColorRelease(colour);
+    CGContextSetRGBFillColor(context, 0, 0, 0, 1);
+    CGAffineTransform away = CGAffineTransformMakeTranslation(-kFar, 0);
+    CGMutablePathRef shape = CGPathCreateMutable();
+    if (s.inset) {
+        CGPathAddRect(shape, &away, CGRectInset(CGRectMake(padding.x, padding.y, padding.width, padding.height),
+                                                -reach, -reach));
+        auto [hole, radii] = grown({padding.x + s.x, padding.y + s.y, padding.width, padding.height}, inner, -s.spread);
+        CGPathRef p = rounded_rect(hole, radii);
+        CGPathAddPath(shape, &away, p);
+        CGPathRelease(p);
+        CGContextAddPath(context, shape);
+        CGContextEOFillPath(context);
+    } else {
+        auto [body, radii] = grown(r, s.radii, s.spread);
+        CGPathRef p = rounded_rect(body, radii);
+        CGPathAddPath(shape, &away, p);
+        CGPathRelease(p);
+        CGContextAddPath(context, shape);
+        CGContextFillPath(context);
+    }
+    CGPathRelease(shape);
+    CGContextRestoreGState(context);
+}
+
+// A gradient, tiled from its tile over the painting area.
+void draw_gradient(CGContextRef context, const paint::DrawGradient& g) {
+    if (g.stops.size() < 2 || g.tile.width <= 0 || g.tile.height <= 0) return;
+    CGContextSaveGState(context);
+    CGPathRef clip = rounded_rect(g.clip, g.radii);
+    CGContextAddPath(context, clip);
+    CGContextClip(context);
+    CGPathRelease(clip);
+    std::vector<CGFloat> components;
+    std::vector<CGFloat> locations;
+    for (const auto& s : g.stops) {
+        components.insert(components.end(), {s.colour.r / 255.0, s.colour.g / 255.0, s.colour.b / 255.0, s.colour.a});
+        locations.push_back(s.offset);
+    }
+    CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGGradientRef gradient = CGGradientCreateWithColorComponents(space, components.data(), locations.data(), locations.size());
+    double x0 = g.tile.x - std::ceil((g.tile.x - g.clip.x) / g.tile.width) * g.tile.width;
+    double y0 = g.tile.y - std::ceil((g.tile.y - g.clip.y) / g.tile.height) * g.tile.height;
+    int tiles = 0;
+    for (double y = y0; y < g.clip.y + g.clip.height && tiles < 10000; y += g.tile.height)
+        for (double x = x0; x < g.clip.x + g.clip.width && tiles < 10000; x += g.tile.width, tiles++) {
+            CGContextSaveGState(context);
+            CGContextClipToRect(context, CGRectMake(x, y, g.tile.width, g.tile.height));
+            CGContextDrawLinearGradient(context, gradient, CGPointMake(x + g.line[0], y + g.line[1]),
+                                        CGPointMake(x + g.line[2], y + g.line[3]),
+                                        kCGGradientDrawsBeforeStartLocation | kCGGradientDrawsAfterEndLocation);
+            CGContextRestoreGState(context);
+        }
+    CGGradientRelease(gradient);
+    CGColorSpaceRelease(space);
+    CGContextRestoreGState(context);
+}
+
 }  // namespace
 
 void draw(CGContextRef context, const paint::DisplayList& list, double scroll, double viewport_height, double top,
           double bottom) {
+    // The base space is the window's points, y up: a vector through the
+    // CTM, less its backing scale, which is all it holds besides the
+    // flip and the scroll.
+    {
+        CGAffineTransform ctm = CGContextGetCTM(context);
+        double scale = std::sqrt(std::fabs(ctm.a * ctm.d - ctm.b * ctm.c));
+        g_to_base = CGAffineTransformMakeScale(1 / scale, 1 / scale);
+    }
+    // Inside a transform, what's drawn can be anywhere, so nothing is
+    // left out for being off screen.
+    std::vector<std::pair<double, double>> culling;
     // The view's y goes down, so text would come out upside down without
     // flipping it back.
     CGContextSetTextMatrix(context, CGAffineTransformMakeScale(1, -1));
@@ -319,6 +450,33 @@ void draw(CGContextRef context, const paint::DisplayList& list, double scroll, d
             close_group();
             continue;
         }
+        if (auto* t = std::get_if<paint::BeginTransform>(&command)) {
+            CGContextSaveGState(context);
+            const auto& m = t->matrix;
+            CGContextConcatCTM(context, CGAffineTransformMake(m[0], m[1], m[2], m[3], m[4], m[5]));
+            culling.push_back({top, bottom});
+            top = -1e300;
+            bottom = 1e300;
+            continue;
+        }
+        if (std::holds_alternative<paint::EndTransform>(command)) {
+            if (culling.empty()) continue;
+            std::tie(top, bottom) = culling.back();
+            culling.pop_back();
+            CGContextRestoreGState(context);
+            continue;
+        }
+        if (auto* s = std::get_if<paint::DrawShadow>(&command)) {
+            double reach = std::fabs(s->x) + std::fabs(s->y) + s->blur * 2 + std::fabs(s->spread);
+            if (s->rect.y - reach > bottom || s->rect.y + s->rect.height + reach < top) continue;
+            draw_shadow(context, *s);
+            continue;
+        }
+        if (auto* g = std::get_if<paint::DrawGradient>(&command)) {
+            if (g->clip.y > bottom || g->clip.y + g->clip.height < top) continue;
+            draw_gradient(context, *g);
+            continue;
+        }
         if (auto* f = std::get_if<paint::FillRect>(&command)) {
             if (f->rect.y > bottom || f->rect.y + f->rect.height < top) continue;
             fill_rect(context, *f);
@@ -329,7 +487,7 @@ void draw(CGContextRef context, const paint::DisplayList& list, double scroll, d
             double size = font_metrics(t->font).ascent + font_metrics(t->font).descent;
             if (t->baseline + size < top || t->baseline - size > bottom) continue;
             CGColorRef colour = cg_colour(t->colour);
-            CTLineRef line = make_line(t->text, t->font, colour);
+            CTLineRef line = make_line(t->text, t->font, colour, t->letter_spacing);
             CGContextSetTextPosition(context, t->x, t->baseline);
             CTLineDraw(line, context);
             CFRelease(line);

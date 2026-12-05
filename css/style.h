@@ -228,6 +228,101 @@ using AspectRatio = std::optional<PreferredRatio>;
 
 enum class ObjectFit { Fill, Contain, Cover, None, ScaleDown };
 
+// content (CSS Generated Content 3 section 1): normal, none, or a list
+// of strings, counter() and counters() (CSS Lists 3 section 4.7), and
+// attr(), whose element is only known when the box is built.
+struct ContentItem {
+    enum class Kind { String, Counter, Counters, Attr };
+    Kind kind;
+    std::u32string text;       // the string, the counter's name, or the attribute's
+    std::u32string separator;  // counters()'
+    ListStyleType style = ListStyleType::Decimal;
+    bool operator==(const ContentItem&) const = default;
+};
+struct Content {
+    enum class Kind { Normal, None, List };
+    Kind kind = Kind::Normal;
+    std::vector<ContentItem> items;
+    bool operator==(const Content&) const = default;
+};
+// counter-reset, counter-increment or counter-set: names and values.
+using CounterChanges = std::vector<std::pair<std::u32string, int>>;
+
+// ---- Paint effects ----
+
+// A box-shadow (CSS Backgrounds 3 section 6.1), in pixels.
+struct Shadow {
+    double x, y, blur, spread;
+    Rgba colour;
+    bool inset;
+    bool operator==(const Shadow&) const = default;
+};
+
+// A 2D transform function (CSS Transforms 1 section 9), angles in
+// degrees; a translation keeps its percentages, of the border box.
+struct TransformFunction {
+    enum class Kind { Matrix, Translate, Scale, Rotate, Skew };
+    Kind kind;
+    std::array<double, 6> values{};  // matrix's a to f, scale's x and y, rotate's angle, skew's two
+    LengthPercentage x = Px{0}, y = Px{0};
+    bool operator==(const TransformFunction&) const = default;
+};
+
+// linear-gradient() or repeating-linear-gradient() (CSS Images 3
+// section 3.1): its direction, an angle in degrees or a corner, and its
+// colour stops and hints in order.
+struct ColorStop {
+    std::optional<Rgba> colour;  // none for a hint
+    std::optional<LengthPercentage> position;
+    bool operator==(const ColorStop&) const = default;
+};
+struct LinearGradient {
+    bool repeating = false;
+    double angle = 180;
+    // "to" a corner: its sides' signs, x then y, which with the box's
+    // size give the angle.
+    std::optional<std::pair<int, int>> corner;
+    std::vector<ColorStop> stops;
+    bool operator==(const LinearGradient&) const = default;
+};
+// An image tinybrowser doesn't draw: url().
+struct UrlImage {
+    std::u32string url;
+    bool operator==(const UrlImage&) const = default;
+};
+using BackgroundImage = std::variant<None, LinearGradient, UrlImage>;
+// background-size: auto (nullopt) or a size per axis, or cover or
+// contain.
+struct BackgroundSize {
+    enum class Kind { Size, Cover, Contain };
+    Kind kind = Kind::Size;
+    std::array<std::optional<LengthPercentage>, 2> size;
+    bool operator==(const BackgroundSize&) const = default;
+};
+// background-position: an offset from the left or right, and from the
+// top or bottom.
+struct BackgroundPosition {
+    LengthPercentage x = Percent{0}, y = Percent{0};
+    bool from_right = false, from_bottom = false;
+    bool operator==(const BackgroundPosition&) const = default;
+};
+
+// clip-path: inset() (CSS Shapes 1 section 3.1), its radii as
+// border-radius's.
+struct ClipInset {
+    std::array<LengthPercentage, 4> inset;
+    std::array<LengthPercentage, 4> radii{Px{0}, Px{0}, Px{0}, Px{0}};
+    bool operator==(const ClipInset&) const = default;
+};
+
+// font-variant-numeric's keywords (CSS Fonts 4 section 6.7), as bits.
+enum NumericVariant : unsigned {
+    kLiningNums = 1, kOldstyleNums = 2, kProportionalNums = 4, kTabularNums = 8, kDiagonalFractions = 16,
+    kStackedFractions = 32, kOrdinal = 64, kSlashedZero = 128,
+};
+
+enum class Appearance { None, Auto };
+
 // Sides in CSS's order: top, right, bottom, left.
 enum Side { kTop, kRight, kBottom, kLeft };
 
@@ -330,6 +425,24 @@ struct ComputedStyle {
     CaptionSide caption_side = CaptionSide::Top;
     EmptyCells empty_cells = EmptyCells::Show;
     VerticalAlign vertical_align = VerticalAlign::Baseline;
+
+    Content content;
+    CounterChanges counter_reset, counter_increment, counter_set;
+
+    std::vector<Shadow> box_shadow;
+    std::vector<TransformFunction> transform;
+    std::array<LengthPercentage, 2> transform_origin{Percent{50}, Percent{50}};
+    // The background's layers, the first on top; sizes and positions
+    // repeat to match the images.
+    std::vector<BackgroundImage> background_image{None{}};
+    std::vector<BackgroundSize> background_size{BackgroundSize{}};
+    std::vector<BackgroundPosition> background_position{BackgroundPosition{}};
+    std::optional<ClipInset> clip_path;
+    double letter_spacing = 0;
+    std::optional<double> text_underline_offset;  // nullopt is auto
+    unsigned font_variant_numeric = 0;
+    std::optional<Rgba> accent_color;  // nullopt is auto
+    Appearance appearance = Appearance::None;
 
     CustomProperties custom;
     // Computed from the viewport's size, as Blink's HasViewportUnits

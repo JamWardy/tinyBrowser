@@ -74,7 +74,9 @@ const dom::Node* hit_layer(const BlockBox& layer, const BlockBox& context, doubl
 // A stacking context, in the reverse of its painting order, its point
 // moved as the window moves a fixed or sticky one.
 const dom::Node* hit_context(const BlockBox& root, double x, double y, double shift, const View& view) {
-    if (root.parent && root.style->position == css::Position::Fixed) {
+    bool fixed = root.parent && root.style->position == css::Position::Fixed;
+    for (const BlockBox* p = root.parent; p && fixed; p = p->parent) fixed = !is_transformed(*p);
+    if (fixed) {
         double dy = view.scroll - shift;
         y -= dy;
         shift += dy;
@@ -84,6 +86,18 @@ const dom::Node* hit_context(const BlockBox& root, double x, double y, double sh
         y -= dy;
         shift += dy;
     }
+    // A transform's inverse takes the point into the box's own space,
+    // and its clip-path then must hold it.
+    if (auto m = transform_of(root)) {
+        auto inv = inverse(*m);
+        if (!inv) return nullptr;
+        double tx = (*inv)[0] * x + (*inv)[2] * y + (*inv)[4], ty = (*inv)[1] * x + (*inv)[3] * y + (*inv)[5];
+        x = tx;
+        y = ty;
+    }
+    if (auto clip = clip_path_of(root); clip && !inside(x, y, clip->first.x, clip->first.y, clip->first.width,
+                                                          clip->first.height))
+        return nullptr;
     std::vector<const BlockBox*> layers = layers_of(root);
     auto first_level = std::find_if(layers.begin(), layers.end(), [](const BlockBox* b) { return stack_level(*b) >= 0; });
     for (auto it = layers.end(); it != first_level;)
@@ -102,7 +116,8 @@ const dom::Node* hit_context(const BlockBox& root, double x, double y, double sh
 double content_left(const BlockBox& box) { return box.border[kLeft] + box.padding[kLeft]; }
 
 double prefix_width(const TextFragment& f, size_t count) {
-    return platform::text_width(f.font, std::u32string_view(f.text).substr(0, count));
+    return platform::text_width(f.font, std::u32string_view(f.text).substr(0, count)) +
+           f.run->style->letter_spacing * std::min(count, f.text.size());
 }
 
 // The x of an offset on a line.

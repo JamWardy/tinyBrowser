@@ -89,7 +89,9 @@ bool is_row_group(Display d) {
 
 class Builder {
 public:
-    Builder(const css::StyleMap& styles, std::unique_ptr<BlockBox>& old) : styles_(styles) {
+    Builder(const css::StyleMap& styles, const css::PseudoStyles& pseudo, const GeneratedTexts& generated,
+            std::unique_ptr<BlockBox>& old)
+        : styles_(styles), pseudo_(pseudo), generated_(generated) {
         if (old) collect(old);
     }
 
@@ -175,6 +177,15 @@ private:
             text_visible = false;
         };
         const css::ComputedStyle& parent_style = style_of(element);
+        auto generated = [&](BlockBox::Pseudo kind) {
+            std::vector<FlowItem> flow;
+            add_generated(element, kind, box, decorations, link, flow, true);
+            for (auto& item : flow) {
+                if (auto* b = std::get_if<std::unique_ptr<BlockBox>>(&item)) box.children.push_back(std::move(*b));
+                else if (auto* p = std::get_if<Positioned>(&item)) box.children.push_back(std::move(p->box));
+            }
+        };
+        generated(BlockBox::Pseudo::Before);
         for (const dom::Node* child : children_of(element)) {
             if (child->type() == dom::Node::Type::Text) {
                 const auto& data = static_cast<const dom::Text*>(child)->data;
@@ -198,6 +209,7 @@ private:
             box.children.push_back(block_for(*e, positioned ? std::vector<Decoration>{} : decorations, inner_link));
         }
         finish_text();
+        generated(BlockBox::Pseudo::After);
     }
 
     const css::ComputedStyle& style_of(const dom::Element& e) { return *styles_.at(&e); }
@@ -271,7 +283,8 @@ private:
     }
 
     static void add_decoration(const css::ComputedStyle& s, std::vector<Decoration>& decorations) {
-        if (s.text_decoration_line) decorations.push_back({s.text_decoration_line, s.text_decoration_color});
+        if (s.text_decoration_line)
+            decorations.push_back({s.text_decoration_line, s.text_decoration_color, s.text_underline_offset});
     }
 
     // A block's children are blocks or inline content, so runs of inline
@@ -331,7 +344,9 @@ private:
     void add_children(const dom::Element& parent, BlockBox& owner, const std::vector<Decoration>& decorations,
                       const dom::Element* link, std::vector<FlowItem>& flow) {
         Nodes children(children_of(parent).begin(), children_of(parent).end());
+        add_generated(parent, BlockBox::Pseudo::Before, owner, decorations, link, flow);
         add_nodes(children, style_of(parent), owner, decorations, link, flow);
+        add_generated(parent, BlockBox::Pseudo::After, owner, decorations, link, flow);
     }
 
     void add_nodes(const Nodes& nodes, const css::ComputedStyle& parent_style, BlockBox& owner,
@@ -579,10 +594,230 @@ private:
         flush();
     }
 
+    // An element's ::before or ::after, with its text, as a box of the
+    // kind its display makes, in the flow among its children.
+    // A flex or grid container's are items, blockified.
+    void add_generated(const dom::Element& e, BlockBox::Pseudo kind, BlockBox& owner,
+                       std::vector<Decoration> decorations, const dom::Element* link, std::vector<FlowItem>& flow,
+                       bool as_item = false) {
+        auto g = generated_.find(&e);
+        if (g == generated_.end()) return;
+        const auto& text = kind == BlockBox::Pseudo::Before ? g->second.before : g->second.after;
+        if (!text) return;
+        const css::ComputedStyle& s = *(kind == BlockBox::Pseudo::Before ? pseudo_.before : pseudo_.after).at(&e);
+        bool positioned = s.position == css::Position::Absolute || s.position == css::Position::Fixed;
+        if (positioned) decorations.clear();
+        add_decoration(s, decorations);
+        TextRun run{*text, &s, link, decorations, nullptr};
+        auto block = [&] {
+            auto box = std::make_unique<BlockBox>();
+            box->element = &e;
+            box->pseudo = kind;
+            box->style = &s;
+            box->decorations = decorations;
+            if (s.display == Display::Flex || s.display == Display::InlineFlex || s.display == Display::Grid ||
+                s.display == Display::InlineGrid) {
+                // Its text is an anonymous item.
+                auto item = std::make_unique<BlockBox>();
+                item->own_style = anonymous_style(s);
+                item->style = item->own_style.get();
+                item->decorations = decorations;
+                item->inline_content.push_back(std::move(run));
+                box->children.push_back(std::move(item));
+            } else {
+                box->inline_content.push_back(std::move(run));
+            }
+            return box;
+        };
+        if (positioned) {
+            flow.push_back(Positioned{block()});
+        } else if (as_item || is_block_level(s.display) || s.display == Display::Table) {
+            flow.push_back(block());
+        } else if (s.display == Display::InlineBlock || s.display == Display::InlineFlex ||
+                   s.display == Display::InlineGrid || s.display == Display::InlineTable) {
+            auto box = block();
+            flow.push_back(InlineItem{Atomic{box.get()}});
+            owner.atomic_boxes.push_back(std::move(box));
+        } else {
+            auto inline_box = std::make_unique<InlineBox>(InlineBox{&e, &s});
+            InlineBox* raw = inline_box.get();
+            owner.inline_boxes.push_back(std::move(inline_box));
+            flow.push_back(InlineItem{InlineStart{raw, true}});
+            flow.push_back(InlineItem{std::move(run)});
+            flow.push_back(InlineItem{InlineEnd{raw, true}});
+        }
+    }
+
     const css::StyleMap& styles_;
+    const css::PseudoStyles& pseudo_;
+    const GeneratedTexts& generated_;
     std::unordered_map<const dom::Element*, std::unique_ptr<BlockBox>*> old_;
     int in_table_ = 0;
 };
+
+// ---- Counters (CSS Lists 3 section 4) ----
+
+// A counter's value in a style, as counter() shows it: list-style-type's
+// styles, alphabetic and roman ones falling back to decimal out of
+// their range.
+std::u32string counter_text(css::ListStyleType style, int n) {
+    using L = css::ListStyleType;
+    auto decimal = [](int v) {
+        std::u32string out;
+        for (char c : std::to_string(v)) out += static_cast<char32_t>(c);
+        return out;
+    };
+    switch (style) {
+    case L::None: return U"";
+    case L::Disc: return U"•";
+    case L::Circle: return U"◦";
+    case L::Square: return U"▪";
+    case L::Decimal: return decimal(n);
+    case L::LowerAlpha:
+    case L::UpperAlpha: {
+        if (n < 1) return decimal(n);
+        std::u32string out;
+        for (int v = n; v > 0; v = (v - 1) / 26)
+            out.insert(out.begin(), (style == L::UpperAlpha ? U'A' : U'a') + (v - 1) % 26);
+        return out;
+    }
+    case L::LowerRoman:
+    case L::UpperRoman: {
+        if (n < 1 || n > 3999) return decimal(n);
+        static const std::pair<int, const char*> numerals[] = {{1000, "m"}, {900, "cm"}, {500, "d"}, {400, "cd"},
+                                                               {100, "c"},  {90, "xc"},  {50, "l"},  {40, "xl"},
+                                                               {10, "x"},   {9, "ix"},   {5, "v"},   {4, "iv"},
+                                                               {1, "i"}};
+        std::u32string out;
+        int v = n;
+        for (auto [value, text] : numerals)
+            for (; v >= value; v -= value)
+                for (const char* c = text; *c; c++)
+                    out += static_cast<char32_t>(style == L::UpperRoman ? *c - 32 : *c);
+        return out;
+    }
+    }
+    return decimal(n);
+}
+
+// The counters in scope as the tree is walked in order: each made by an
+// element, for the rest of its parent's children and their descendants
+// (CSS Lists 3 section 4.3).
+class Counters {
+public:
+    // counter-reset, then counter-increment, then counter-set (section 4),
+    // for an element or pseudo-element whose parent is `parent`. A list
+    // item increments list-item unless it says what to do with it.
+    void apply(const css::ComputedStyle& s, const dom::Node* parent) {
+        for (const auto& [name, value] : s.counter_reset) {
+            // One made by a previous sibling is replaced; one from an
+            // ancestor stays, the new one nested in it (section 4.4.2).
+            if (Instance* i = innermost(name); i && i->parent == parent) i->value = value;
+            else stack_.push_back({name, value, parent});
+        }
+        bool list_item = false;
+        for (const auto& [name, value] : s.counter_increment) {
+            list_item = list_item || name == U"list-item";
+            find_or_make(name, parent).value += value;
+        }
+        if (s.display == Display::ListItem && !list_item) find_or_make(U"list-item", parent).value += 1;
+        for (const auto& [name, value] : s.counter_set) find_or_make(name, parent).value = value;
+    }
+
+    // The text of a content list, for an element.
+    std::u32string text(const css::Content& content, const dom::Element& e, const dom::Node* parent) {
+        std::u32string out;
+        for (const css::ContentItem& item : content.items) {
+            using K = css::ContentItem::Kind;
+            if (item.kind == K::String) {
+                out += item.text;
+            } else if (item.kind == K::Attr) {
+                out += e.attribute(item.text).value_or(U"");
+            } else if (item.kind == K::Counter) {
+                out += counter_text(item.style, find_or_make(item.text, parent).value);
+            } else {
+                find_or_make(item.text, parent);
+                bool first = true;
+                for (const Instance& i : stack_) {
+                    if (i.name != item.text) continue;
+                    if (!first) out += item.separator;
+                    out += counter_text(item.style, i.value);
+                    first = false;
+                }
+            }
+        }
+        return out;
+    }
+
+    // The counters made by an element's children end with it.
+    void leave(const dom::Node* element) {
+        std::erase_if(stack_, [&](const Instance& i) { return i.parent == element; });
+    }
+
+private:
+    struct Instance {
+        std::u32string name;
+        int value;
+        const dom::Node* parent;  // of the element that made it
+    };
+    Instance* innermost(const std::u32string& name) {
+        for (auto it = stack_.rbegin(); it != stack_.rend(); ++it)
+            if (it->name == name) return &*it;
+        return nullptr;
+    }
+    // A counter used without one in scope is made, at 0 (section 4.5).
+    Instance& find_or_make(const std::u32string& name, const dom::Node* parent) {
+        if (Instance* i = innermost(name)) return *i;
+        stack_.push_back({name, 0, parent});
+        return stack_.back();
+    }
+    std::vector<Instance> stack_;
+};
+
+// Whether an element can have ::before and ::after: not an img or a
+// form control but a button, as in Blink, whose LayoutObjects for them
+// have no children.
+bool has_generated_content(const dom::Element& e) {
+    if (dynamic_cast<const images::ImageElement*>(&e) || e.ns() != dom::Namespace::Html) return false;
+    auto* control = dynamic_cast<const forms::Control*>(&e);
+    return !control || dynamic_cast<const forms::ButtonElement*>(&e);
+}
+
+// The text of each ::before and ::after with content to show, from a
+// walk of the flat tree in order, skipping what has display none, which
+// counts nothing (section 4.5).
+GeneratedTexts generate_texts(const dom::Element& root, const css::StyleMap& styles, const css::PseudoStyles& pseudo) {
+    GeneratedTexts out;
+    Counters counters;
+    auto shown = [](const css::ComputedStyle* s) {
+        return s && s->content.kind == css::Content::Kind::List && s->display != Display::None;
+    };
+    std::function<void(const dom::Element&)> visit = [&](const dom::Element& e) {
+        auto it = styles.find(&e);
+        if (it == styles.end() || it->second->display == Display::None) return;
+        counters.apply(*it->second, e.flat_parent());
+        GeneratedText text;
+        bool generates = has_generated_content(e);
+        auto before = pseudo.before.find(&e);
+        if (generates && before != pseudo.before.end() && shown(before->second.get())) {
+            counters.apply(*before->second, &e);
+            text.before = counters.text(before->second->content, e, &e);
+        }
+        const auto& children = e.shadow_root() ? e.shadow_root()->children() : e.children();
+        for (const dom::Node* child : children)
+            if (const dom::Element* c = child->as_element()) visit(*c);
+        auto after = pseudo.after.find(&e);
+        if (generates && after != pseudo.after.end() && shown(after->second.get())) {
+            counters.apply(*after->second, &e);
+            text.after = counters.text(after->second->content, e, &e);
+        }
+        counters.leave(&e);
+        if (e.shadow_root()) counters.leave(e.shadow_root());
+        if (text.before || text.after) out[&e] = std::move(text);
+    };
+    visit(root);
+    return out;
+}
 
 // Each box's parent, the box its position is relative to.
 void link_parents(BlockBox& box) {
@@ -591,10 +826,12 @@ void link_parents(BlockBox& box) {
         link_parents(*child);
     }
     for (auto& item : box.inline_content) {
-        auto* atomic = std::get_if<Atomic>(&item);
-        if (!atomic) continue;
-        atomic->box->parent = &box;
-        link_parents(*atomic->box);
+        BlockBox* b = std::holds_alternative<Atomic>(item)      ? std::get<Atomic>(item).box
+                      : std::holds_alternative<OutOfFlow>(item) ? std::get<OutOfFlow>(item).box
+                                                                : nullptr;
+        if (!b) continue;
+        b->parent = &box;
+        link_parents(*b);
     }
     if (auto* grid = box.table_part<BlockBox::TableGrid>())
         for (auto& column : grid->columns) {
@@ -616,12 +853,22 @@ void clear_flags(dom::Node& node) {
 }  // namespace
 
 std::unique_ptr<BlockBox> build_box_tree(dom::Document& document, const css::StyleMap& styles,
-                                         const css::PseudoStyles& pseudo, std::unique_ptr<BlockBox> old) {
+                                         const css::PseudoStyles& pseudo, std::unique_ptr<BlockBox> old,
+                                         GeneratedTexts& generated) {
     const dom::Element* root = document.document_element();
     std::unique_ptr<BlockBox> tree;
     const css::StyleMap& backdrops = pseudo.backdrop;
     if (root && styles.at(root)->display != Display::None) {
-        Builder builder(styles, old);
+        // Counters first: an element whose generated text changed has
+        // its boxes built again.
+        GeneratedTexts now = generate_texts(*root, styles, pseudo);
+        for (const auto& [e, text] : now)
+            if (auto it = generated.find(e); it == generated.end() || !(it->second == text))
+                const_cast<dom::Element*>(e)->set_needs_reattach();
+        for (const auto& [e, text] : generated)
+            if (!now.count(e) && e->is_connected()) const_cast<dom::Element*>(e)->set_needs_reattach();
+        generated = std::move(now);
+        Builder builder(styles, pseudo, generated, old);
         tree = builder.block_for(*root, {}, nullptr);
         // An element with display none, or inside one, isn't rendered,
         // nor is its ::backdrop.

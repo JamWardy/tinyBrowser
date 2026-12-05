@@ -367,6 +367,10 @@ void StyleEngine::update(const std::vector<const StyleSheet*>& sheets, const Med
         media_ = media;
         for (const auto& [e, style] : styles_)
             if (style->has_viewport_units) const_cast<dom::Element*>(e)->set_needs_style_recalc(dom::StyleChange::Local);
+        for (const StyleMap* pseudo : {&pseudo_.before, &pseudo_.after})
+            for (const auto& [e, style] : *pseudo)
+                if (style->has_viewport_units)
+                    const_cast<dom::Element*>(e)->set_needs_style_recalc(dom::StyleChange::Local);
     }
     poll_states();
     styled_ = true;
@@ -394,6 +398,30 @@ bool StyleEngine::media_results_changed(const std::vector<const StyleSheet*>& sh
             }
     media_results_ = std::move(now);
     return changed;
+}
+
+// An element's ::before or ::after, inheriting from it, restyled with
+// it; a change rebuilds the element's boxes.
+void StyleEngine::update_pseudo(StyleMap& map, dom::Element& element, const ComputedStyle& style,
+                                std::u32string_view name) {
+    const dom::Element* root = document_.document_element();
+    double root_font_size = &element == root ? 16 : styles_.at(root)->font_size;
+    auto next = compute_style(element, style, sheets_, root_font_size, media_, name);
+    auto it = map.find(&element);
+    if (!next) {
+        if (it != map.end()) {
+            map.erase(it);
+            element.set_needs_reattach();
+        }
+        return;
+    }
+    if (it == map.end()) {
+        map.emplace(&element, std::move(next));
+        element.set_needs_reattach();
+    } else if (!(*it->second == *next)) {
+        *it->second = std::move(*next);
+        element.set_needs_reattach();
+    }
 }
 
 // Each top-layer element's ::backdrop, inheriting from it; there are
@@ -440,6 +468,8 @@ void StyleEngine::recalc(dom::Element& element, const ComputedStyle& parent, Pro
             *it->second = std::move(*style);
             element.set_needs_reattach();
         }
+        update_pseudo(pseudo_.before, element, *it->second, U"before");
+        update_pseudo(pseudo_.after, element, *it->second, U"after");
     }
     element.style_change = StyleChange::None;
     if (children != Propagate::None || element.child_needs_style_recalc) {

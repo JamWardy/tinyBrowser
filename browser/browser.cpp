@@ -204,10 +204,10 @@ public:
                 auto it = renderer_->web_fonts.find(*f.request.web_font);
                 if (it == renderer_->web_fonts.end()) throw ipc::BadMessage("a font from a web font it never sent");
                 renderer_->fonts[f.id] =
-                    platform::web_font_for(it->second, f.request.size, f.request.weight);
+                    platform::web_font_for(it->second, f.request.size, f.request.weight, f.request.features);
             } else {
                 renderer_->fonts[f.id] = platform::font_for(f.request.families, f.request.size, f.request.weight,
-                                                            f.request.italic);
+                                                            f.request.italic, false, f.request.features);
             }
         }
         if (new_document) renderer_->remove_images();

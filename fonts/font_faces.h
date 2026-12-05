@@ -63,7 +63,7 @@ private:
     void face_changed();
 
     std::vector<std::shared_ptr<Face>> faces_;
-    std::map<std::tuple<std::vector<std::u32string>, double, int, bool>, paint::FontId> cache_;
+    std::map<std::tuple<std::vector<std::u32string>, double, int, bool, unsigned>, paint::FontId> cache_;
 };
 
 // The renderer's current document's, which layout finds fonts with.

@@ -98,12 +98,47 @@ std::vector<WebFont>& web_fonts() {
 
 CTFontRef font_ref(paint::FontId id) { return fonts()[id].font; }
 
+// font-variant-numeric's OpenType features (CSS Fonts 4 section 6.7).
+CTFontRef with_features(CTFontRef font, double size, unsigned features) {
+    if (!features) return font;
+    static const std::pair<unsigned, const char*> tags[] = {
+        {css::kLiningNums, "lnum"}, {css::kOldstyleNums, "onum"}, {css::kProportionalNums, "pnum"},
+        {css::kTabularNums, "tnum"}, {css::kDiagonalFractions, "frac"}, {css::kStackedFractions, "afrc"},
+        {css::kOrdinal, "ordn"}, {css::kSlashedZero, "zero"}};
+    CFMutableArrayRef settings = CFArrayCreateMutable(nullptr, 0, &kCFTypeArrayCallBacks);
+    for (auto [bit, tag] : tags) {
+        if (!(features & bit)) continue;
+        CFStringRef name = CFStringCreateWithCString(nullptr, tag, kCFStringEncodingASCII);
+        int one = 1;
+        CFNumberRef value = CFNumberCreate(nullptr, kCFNumberIntType, &one);
+        const void* keys[] = {kCTFontOpenTypeFeatureTag, kCTFontOpenTypeFeatureValue};
+        const void* values[] = {name, value};
+        CFDictionaryRef setting = CFDictionaryCreate(nullptr, keys, values, 2, &kCFTypeDictionaryKeyCallBacks,
+                                                     &kCFTypeDictionaryValueCallBacks);
+        CFArrayAppendValue(settings, setting);
+        CFRelease(setting);
+        CFRelease(value);
+        CFRelease(name);
+    }
+    const void* keys[] = {kCTFontFeatureSettingsAttribute};
+    const void* values[] = {settings};
+    CFDictionaryRef attributes =
+        CFDictionaryCreate(nullptr, keys, values, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    CTFontDescriptorRef descriptor = CTFontDescriptorCreateWithAttributes(attributes);
+    CTFontRef featured = CTFontCreateCopyWithAttributes(font, size, nullptr, descriptor);
+    CFRelease(descriptor);
+    CFRelease(attributes);
+    CFRelease(settings);
+    CFRelease(font);
+    return featured;
+}
+
 paint::FontId font_for(const std::vector<css::FontFamily>& families, double size, int weight, bool italic,
-                       bool hidden) {
-    static std::map<std::tuple<std::vector<std::u32string>, double, int, bool, bool>, paint::FontId> cache;
+                       bool hidden, unsigned features) {
+    static std::map<std::tuple<std::vector<std::u32string>, double, int, bool, bool, unsigned>, paint::FontId> cache;
     std::vector<std::u32string> key_families;
     for (const auto& f : families) key_families.push_back((f.generic ? U"g:" : U"n:") + f.name);
-    auto key = std::make_tuple(key_families, size, weight >= 600, italic, hidden);
+    auto key = std::make_tuple(key_families, size, weight >= 600, italic, hidden, features);
     if (auto it = cache.find(key); it != cache.end()) return it->second;
 
     CTFontRef font = find_font(families, size);
@@ -115,7 +150,8 @@ paint::FontId font_for(const std::vector<css::FontFamily>& families, double size
             font = styled;
         }
     }
-    fonts().push_back({{families, size, weight, italic, std::nullopt}, font, hidden, metrics_of(font), {}});
+    font = with_features(font, size, features);
+    fonts().push_back({{families, size, weight, italic, std::nullopt, features}, font, hidden, metrics_of(font), {}});
     paint::FontId id = static_cast<paint::FontId>(fonts().size() - 1);
     cache[key] = id;
     return id;
@@ -143,9 +179,9 @@ std::optional<int> add_web_font(std::string data) {
     return static_cast<int>(web_fonts().size() - 1);
 }
 
-paint::FontId web_font_for(int web_font, double size, int weight) {
-    static std::map<std::tuple<int, double, int>, paint::FontId> cache;
-    auto key = std::make_tuple(web_font, size, weight);
+paint::FontId web_font_for(int web_font, double size, int weight, unsigned features) {
+    static std::map<std::tuple<int, double, int, unsigned>, paint::FontId> cache;
+    auto key = std::make_tuple(web_font, size, weight, features);
     if (auto it = cache.find(key); it != cache.end()) return it->second;
     CTFontRef font = CTFontCreateWithFontDescriptor(web_fonts()[web_font].descriptor, size, nullptr);
     // The weight axis, if it has one, at the weight asked for, which
@@ -179,7 +215,8 @@ paint::FontId web_font_for(int web_font, double size, int weight) {
         }
         CFRelease(axes);
     }
-    fonts().push_back({{{}, size, weight, false, web_font}, font, false, metrics_of(font), {}});
+    font = with_features(font, size, features);
+    fonts().push_back({{{}, size, weight, false, web_font, features}, font, false, metrics_of(font), {}});
     paint::FontId id = static_cast<paint::FontId>(fonts().size() - 1);
     cache[key] = id;
     return id;
@@ -189,13 +226,16 @@ const FontMetrics& font_metrics(paint::FontId id) { return fonts()[id].metrics; 
 
 const FontRequest& font_request(paint::FontId id) { return fonts()[id].request; }
 
-CTLineRef make_line(std::u32string_view text, paint::FontId font, CGColorRef colour) {
+CTLineRef make_line(std::u32string_view text, paint::FontId font, CGColorRef colour, double letter_spacing) {
     CFStringRef string = cf_string(text);
-    const void* keys[] = {kCTFontAttributeName, kCTForegroundColorAttributeName};
-    const void* values[] = {font_ref(font), colour};
-    CFDictionaryRef attributes = CFDictionaryCreate(nullptr, keys, values, colour ? 2 : 1,
+    // Letter spacing is CoreText's kern, added after each character.
+    CFNumberRef kern = CFNumberCreate(nullptr, kCFNumberDoubleType, &letter_spacing);
+    const void* keys[] = {kCTFontAttributeName, kCTKernAttributeName, kCTForegroundColorAttributeName};
+    const void* values[] = {font_ref(font), kern, colour};
+    CFDictionaryRef attributes = CFDictionaryCreate(nullptr, keys, values, colour ? 3 : 2,
                                                     &kCFTypeDictionaryKeyCallBacks,
                                                     &kCFTypeDictionaryValueCallBacks);
+    CFRelease(kern);
     CFAttributedStringRef attributed = CFAttributedStringCreate(nullptr, string, attributes);
     CTLineRef line = CTLineCreateWithAttributedString(attributed);
     CFRelease(attributed);

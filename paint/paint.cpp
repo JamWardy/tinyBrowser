@@ -38,10 +38,153 @@ Radii radii_of(const css::ComputedStyle& s, double width, double height) {
 
 bool visible(const css::Rgba& c) { return c.a > 0; }
 
+double resolve(const css::LengthPercentage& v, double basis) {
+    if (auto* px = std::get_if<css::Px>(&v)) return px->v;
+    if (auto* c = std::get_if<css::Calc>(&v)) return c->resolve(basis);
+    return std::get<css::Percent>(v).v * basis / 100;
+}
+
+css::Rgba mix(const css::Rgba& a, const css::Rgba& b, double t) {
+    auto channel = [&](uint8_t x, uint8_t y) {
+        return static_cast<uint8_t>(std::clamp(std::round(x + (y - x) * t), 0.0, 255.0));
+    };
+    return {channel(a.r, b.r), channel(a.g, b.g), channel(a.b, b.b), a.a + (b.a - a.a) * t};
+}
+
+// A gradient's stops along a gradient line this long, as CSS Images 3
+// section 3.4.3 fixes them up: positions in pixels, the first 0 and the
+// last the end if left out, none before an earlier one, those between
+// spread evenly; hints made into stops along Images 4's curve; and for
+// a repeating one, repeated over the line. Then as offsets within 0 to
+// 1, the ends' colours worked out where they fall.
+std::vector<GradientStop> gradient_stops(const css::LinearGradient& g, double length) {
+    struct Stop {
+        std::optional<double> pos;
+        std::optional<css::Rgba> colour;
+    };
+    std::vector<Stop> stops;
+    for (const auto& s : g.stops)
+        stops.push_back({s.position ? std::optional(resolve(*s.position, length)) : std::nullopt, s.colour});
+    // The colour stops' positions: the ends, then clamping, then the
+    // gaps.
+    std::vector<size_t> colours;
+    for (size_t i = 0; i < stops.size(); i++)
+        if (stops[i].colour) colours.push_back(i);
+    if (!stops[colours.front()].pos) stops[colours.front()].pos = 0;
+    if (!stops[colours.back()].pos) stops[colours.back()].pos = length;
+    double highest = -1e300;
+    for (auto& s : stops)
+        if (s.pos) {
+            s.pos = std::max(*s.pos, highest);
+            highest = *s.pos;
+        }
+    for (size_t i = 0; i < colours.size();) {
+        size_t j = i + 1;
+        while (j < colours.size() && !stops[colours[j]].pos) j++;
+        if (j >= colours.size()) break;
+        double a = *stops[colours[i]].pos, b = *stops[colours[j]].pos;
+        for (size_t k = i + 1; k < j; k++) stops[colours[k]].pos = a + (b - a) * (k - i) / (j - i);
+        i = j;
+    }
+    // Hints, between two colour stops.
+    std::vector<std::pair<double, css::Rgba>> line;
+    for (size_t i = 0; i < stops.size(); i++) {
+        if (stops[i].colour) {
+            line.push_back({*stops[i].pos, *stops[i].colour});
+            continue;
+        }
+        const Stop& a = stops[i - 1];
+        const Stop& b = stops[i + 1];
+        double span = *b.pos - *a.pos;
+        double t = span > 0 ? std::clamp((*stops[i].pos - *a.pos) / span, 0.0, 1.0) : 0.5;
+        for (int k = 1; k < 10; k++) {
+            double x = k / 10.0;
+            double w = t <= 0 ? 1 : t >= 1 ? 0 : std::pow(x, std::log(0.5) / std::log(t));
+            line.push_back({*a.pos + span * x, mix(*a.colour, *b.colour, w)});
+        }
+    }
+    if (g.repeating) {
+        double first = line.front().first, period = line.back().first - first;
+        if (period <= 0) {
+            // A repeat of no length is the average colour (section 3.2).
+            css::Rgba c = line.front().second;
+            return {{0, c}, {1, c}};
+        }
+        std::vector<std::pair<double, css::Rgba>> repeated;
+        for (double k = std::floor(-first / period); first + k * period <= length; k++)
+            for (const auto& [pos, colour] : line) repeated.push_back({pos + k * period, colour});
+        line = std::move(repeated);
+    }
+    // Within 0 to the length, the colour at each end interpolated.
+    auto colour_at = [&](double x) {
+        if (x <= line.front().first) return line.front().second;
+        for (size_t i = 1; i < line.size(); i++)
+            if (x <= line[i].first) {
+                double span = line[i].first - line[i - 1].first;
+                return span > 0 ? mix(line[i - 1].second, line[i].second, (x - line[i - 1].first) / span) : line[i].second;
+            }
+        return line.back().second;
+    };
+    std::vector<GradientStop> out;
+    out.push_back({0, colour_at(0)});
+    for (const auto& [pos, colour] : line)
+        if (pos > 0 && pos < length) out.push_back({pos / length, colour});
+    out.push_back({1, colour_at(length)});
+    return out;
+}
+
+// A background layer's gradient, sized and placed in the positioning
+// area (the padding box) and tiled over the painting area (the border
+// box), as CSS Backgrounds 3 sections 3.6 to 3.9 say for an image with
+// no natural size.
+void paint_gradient(const css::LinearGradient& g, const css::BackgroundSize& size,
+                    const css::BackgroundPosition& position, Rect border_box, Rect area, Radii radii,
+                    DisplayList& list) {
+    double w = area.width, h = area.height;
+    if (size.kind == css::BackgroundSize::Kind::Size) {
+        // auto, without a natural size or ratio, fills the area.
+        if (size.size[0]) w = resolve(*size.size[0], area.width);
+        if (size.size[1]) h = resolve(*size.size[1], area.height);
+    }
+    if (w <= 0 || h <= 0) return;
+    double x = resolve(position.x, area.width - w), y = resolve(position.y, area.height - h);
+    if (position.from_right) x = area.width - w - x;
+    if (position.from_bottom) y = area.height - h - y;
+    // The gradient line through the tile's centre (section 3.1.1): an
+    // angle from up, clockwise, or towards a corner, perpendicular to the
+    // diagonal between the other two.
+    double angle = g.angle * M_PI / 180;
+    if (g.corner) angle = std::atan2(g.corner->first * h, -(g.corner->second * w));
+    double length = std::fabs(w * std::sin(angle)) + std::fabs(h * std::cos(angle));
+    double dx = std::sin(angle) * length / 2, dy = -std::cos(angle) * length / 2;
+    if (length <= 0) return;
+    list.push_back(DrawGradient{border_box, radii, {area.x + x, area.y + y, w, h},
+                                {w / 2 - dx, h / 2 - dy, w / 2 + dx, h / 2 + dy}, gradient_stops(g, length)});
+}
+
+// A box's background and border, as CSS Backgrounds 3 paints them: its
+// outer shadows, its colour, its image layers bottom up, its inset
+// shadows, then its border. The first shadow is on top.
 void paint_background_and_border(const css::ComputedStyle& s, Rect rect, std::array<double, 4> widths,
                                  bool draw_background, DisplayList& list) {
     Radii radii = radii_of(s, rect.width, rect.height);
+    for (auto it = s.box_shadow.rbegin(); it != s.box_shadow.rend(); ++it)
+        if (!it->inset && visible(it->colour))
+            list.push_back(DrawShadow{rect, radii, widths, it->x, it->y, it->blur, it->spread, it->colour, false});
     if (draw_background && visible(s.background_color)) list.push_back(FillRect{rect, s.background_color, radii});
+    if (draw_background) {
+        Rect area{rect.x + widths[css::kLeft], rect.y + widths[css::kTop],
+                  rect.width - widths[css::kLeft] - widths[css::kRight],
+                  rect.height - widths[css::kTop] - widths[css::kBottom]};
+        size_t n = s.background_image.size();
+        for (size_t i = n; i-- > 0;)
+            if (auto* g = std::get_if<css::LinearGradient>(&s.background_image[i]))
+                paint_gradient(*g, s.background_size[i % s.background_size.size()],
+                               s.background_position[i % s.background_position.size()], rect, area, radii, list);
+    }
+    for (auto it = s.box_shadow.rbegin(); it != s.box_shadow.rend(); ++it)
+        if (it->inset && visible(it->colour))
+            list.push_back(DrawShadow{rect, radii, widths, it->x, it->y, it->blur, it->spread, it->colour, true});
     if (std::any_of(widths.begin(), widths.end(), [](double w) { return w > 0; }))
         list.push_back(DrawBorder{rect, widths, s.border_color, s.border_style, radii});
 }
@@ -50,8 +193,11 @@ void paint_decorations(const layout::TextFragment& f, double x, double baseline,
     const auto& m = platform::font_metrics(f.font);
     for (const auto& d : f.run->decorations) {
         double thickness = std::max(1.0, m.underline_thickness);
+        // text-underline-offset is from the alphabetic baseline (CSS Text
+        // Decoration 4 section 2.5); auto is the font's own place.
         if (d.lines & css::kUnderline)
-            list.push_back(FillRect{{x, baseline + m.underline_position, f.width, thickness}, d.colour});
+            list.push_back(FillRect{{x, baseline + d.underline_offset.value_or(m.underline_position), f.width, thickness},
+                                    d.colour});
         if (d.lines & css::kOverline)
             list.push_back(FillRect{{x, baseline - m.ascent, f.width, thickness}, d.colour});
         if (d.lines & css::kLineThrough)
@@ -103,16 +249,20 @@ void paint_control(const BlockBox& box, Point at, DisplayList& list) {
                  at.y + box.border[css::kTop] + box.padding[css::kTop], box.content_width(),
                  box.height - box.border[css::kTop] - box.padding[css::kTop] - box.border[css::kBottom] -
                      box.padding[css::kBottom]};
+    // appearance: none leaves a widget its primitive appearance: just
+    // its box (CSS Basic User Interface 4 section 7.2).
+    if (box.style->appearance == css::Appearance::None) return;
     bool disabled = forms::is_disabled(*box.element);
     if (auto* input = dynamic_cast<const forms::InputElement*>(box.element)) {
         if (input->type() == forms::InputType::Checkbox || input->type() == forms::InputType::Radio)
             list.push_back(DrawControl{input->type() == forms::InputType::Checkbox ? Kind::Checkbox : Kind::Radio,
-                                       content, input->checked(), disabled, box.style->color});
+                                       content, input->checked(), disabled, box.style->color,
+                                       box.style->accent_color});
     } else if (dynamic_cast<const forms::SelectElement*>(box.element)) {
         // The arrow's 15px at the end of the content box, where the
         // inner element's end padding leaves room.
         Rect arrow{content.x + content.width - 16, content.y, 15, content.height};
-        list.push_back(DrawControl{Kind::SelectArrow, arrow, false, disabled, box.style->color});
+        list.push_back(DrawControl{Kind::SelectArrow, arrow, false, disabled, box.style->color, std::nullopt});
     }
 }
 
@@ -213,13 +363,13 @@ void paint_phase(const BlockBox& box, Point at, Phase phase, bool own_background
     const auto& s = *box.style;
     if (phase == Phase::Background && own_background) paint_own_background(box, at, list);
     if (phase == Phase::Foreground) {
-        if (box.element) {
+        if (box.element && box.pseudo == BlockBox::Pseudo::None) {
             paint_control(box, at, list);
             paint_image(box, at, list);
         }
         if (box.broken_image_icon)
             list.push_back(DrawControl{DrawControl::Kind::BrokenImage, {at.x, at.y, box.width, box.height}, false,
-                                       false, s.color});
+                                       false, s.color, std::nullopt});
         if (box.marker && !platform::font_hidden(box.marker->font))
             list.push_back(DrawText{at.x + box.marker->x, at.y + box.marker->baseline, box.marker->text,
                                     box.marker->font, box.marker->colour});
@@ -260,7 +410,8 @@ void paint_phase(const BlockBox& box, Point at, Phase phase, bool own_background
                 // A web font in its block period draws nothing yet.
                 css::Rgba colour = f.run->style->color;
                 if (platform::font_hidden(f.font)) colour.a = 0;
-                list.push_back(DrawText{at.x + f.x, at.y + line.baseline, f.text, f.font, colour});
+                list.push_back(DrawText{at.x + f.x, at.y + line.baseline, f.text, f.font, colour,
+                                        f.run->style->letter_spacing});
                 paint_decorations(f, at.x + f.x, at.y + line.baseline, list);
             }
             for (const BlockBox* atomic : line.atomics)
@@ -304,11 +455,17 @@ void paint_layer(const BlockBox& layer, const BlockBox& context, DisplayList& li
 // order and those above.
 void paint_context(const BlockBox& root, DisplayList& list) {
     const auto& s = *root.style;
+    // A fixed box in a transformed one moves with it, not the window.
     bool fixed = s.position == css::Position::Fixed && root.parent;
+    for (const BlockBox* p = root.parent; p && fixed; p = p->parent) fixed = !layout::is_transformed(*p);
     bool sticky = root.sticky.has_value();
+    auto transform = layout::transform_of(root);
+    auto clip_path = layout::clip_path_of(root);
     bool group = s.opacity < 1;
     if (fixed) list.push_back(BeginFixed{});
     if (sticky) list.push_back(BeginSticky{*root.sticky});
+    if (transform) list.push_back(BeginTransform{*transform});
+    if (clip_path) list.push_back(BeginClip{clip_path->first, clip_path->second});
     if (group) list.push_back(BeginOpacity{s.opacity});
 
     Point at = page_point(root);
@@ -322,6 +479,8 @@ void paint_context(const BlockBox& root, DisplayList& list) {
     for (auto it = first_level; it != layers.end(); ++it) paint_layer(**it, root, list);
 
     if (group) list.push_back(EndOpacity{});
+    if (clip_path) list.push_back(EndClip{});
+    if (transform) list.push_back(EndTransform{});
     if (sticky) list.push_back(EndSticky{});
     if (fixed) list.push_back(EndFixed{});
 }

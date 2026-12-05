@@ -26,6 +26,8 @@ struct LayoutCache;
 struct Decoration {
     unsigned lines;  // css::kUnderline and the rest
     css::Rgba colour;
+    // The decorating box's text-underline-offset, nullopt for auto.
+    std::optional<double> underline_offset;
     bool operator==(const Decoration&) const = default;
 };
 
@@ -113,7 +115,7 @@ struct Marker {
 struct BlockBox {
     const dom::Element* element = nullptr;  // null when anonymous
     // A pseudo-element's box: its element is its originating element.
-    enum class Pseudo { None, Backdrop };
+    enum class Pseudo { None, Backdrop, Before, After };
     Pseudo pseudo = Pseudo::None;
     const css::ComputedStyle* style = nullptr;
     std::unique_ptr<css::ComputedStyle> own_style;  // an anonymous box's
@@ -229,11 +231,23 @@ struct BlockBox {
 // element's block, or null if it makes no box. Boxes of the old tree
 // whose elements' reattach flags are clear are kept; the flags are
 // cleared after.
+// The text each element's ::before and ::after show, their counters
+// and attr()s worked out, kept from one build to the next so a change
+// rebuilds the element's boxes.
+struct GeneratedText {
+    std::optional<std::u32string> before, after;
+    bool operator==(const GeneratedText&) const = default;
+};
+using GeneratedTexts = std::unordered_map<const dom::Element*, GeneratedText>;
+
 // Each element in the top layer has its boxes beside the root
 // element's, last in the root box's children, after its ::backdrop's
-// (CSS Positioned Layout 4 section 3).
+// (CSS Positioned Layout 4 section 3). An element's ::before and
+// ::after are its first and last children (CSS Pseudo-Elements 4
+// section 4).
 std::unique_ptr<BlockBox> build_box_tree(dom::Document& document, const css::StyleMap& styles,
-                                         const css::PseudoStyles& pseudo, std::unique_ptr<BlockBox> old);
+                                         const css::PseudoStyles& pseudo, std::unique_ptr<BlockBox> old,
+                                         GeneratedTexts& generated);
 
 // Its border box on the page: its position added to its parents', with
 // relative offsets, as if the page weren't scrolled.

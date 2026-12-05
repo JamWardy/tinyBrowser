@@ -32,9 +32,21 @@ bool paints_atomically(const BlockBox& box);
 // The layers a stacking context paints, by stack level, each level in
 // tree order.
 std::vector<const BlockBox*> layers_of(const BlockBox& context);
+// A box's transform on the page, as a matrix (a, b, c, d, e, f: x' = a
+// x + c y + e), its functions applied about its transform-origin (CSS
+// Transforms 1 section 6); nullopt for none.
+using Matrix = std::array<double, 6>;
+std::optional<Matrix> transform_of(const BlockBox& box);
+std::optional<Matrix> inverse(const Matrix& m);
+// Its clip-path: inset() on the page, with its corners' radii.
+std::optional<std::pair<paint::Rect, paint::Radii>> clip_path_of(const BlockBox& box);
+// Whether a box's transform makes it the containing block of absolute
+// and fixed boxes in it.
+inline bool is_transformed(const BlockBox& box) { return !box.style->transform.empty(); }
+
 // The box a box's containing block comes from: its parent in flow; for
-// an absolute one, the nearest positioned ancestor; for a fixed one,
-// none, the viewport.
+// an absolute one, the nearest positioned or transformed ancestor; for a
+// fixed one, the nearest transformed one, or none, the viewport.
 const BlockBox* containing_box(const BlockBox& box);
 // Whether its overflow clips what's in it to its padding box.
 bool clips(const BlockBox& box);

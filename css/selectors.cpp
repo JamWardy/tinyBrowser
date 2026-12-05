@@ -220,6 +220,12 @@ private:
                     if (!name) return std::nullopt;
                     pseudo_element_ = *name;
                     break;
+                } else if (t->is(T::Colon) && i_ + 1 < v_.size() && v_[i_ + 1].token() &&
+                           (v_[i_ + 1].token()->is_ident(U"before") || v_[i_ + 1].token()->is_ident(U"after"))) {
+                    // CSS 2's one-colon form of these pseudo-elements.
+                    i_++;
+                    pseudo_element_ = *pseudo_element();
+                    break;
                 } else if (t->is(T::Colon)) {
                     i_++;
                     auto pseudo = pseudo_class();
@@ -250,7 +256,7 @@ private:
         std::u32string name = lowered(t->value);
         if (name == U"placeholder" || name == U"-webkit-input-placeholder") return U"placeholder";
         if (name == U"-internal-inner-editor" || name == U"-internal-menu-list-inner") return name;
-        if (name == U"backdrop") return name;
+        if (name == U"backdrop" || name == U"before" || name == U"after") return name;
         return std::nullopt;
     }
 
@@ -631,7 +637,8 @@ void set_match_record(MatchRecord* r) { record = r; }
 
 bool matches(const ComplexSelector& selector, const dom::Element& element, bool user_agent,
              std::u32string_view pseudo) {
-    if (selector.pseudo_element == U"backdrop" || !pseudo.empty()) {
+    if (selector.pseudo_element == U"backdrop" || selector.pseudo_element == U"before" ||
+        selector.pseudo_element == U"after" || !pseudo.empty()) {
         if (selector.pseudo_element != pseudo) return false;
         return selector.compounds[0].empty() ? selector.compounds.size() == 1 : matches_from(selector, 0, element);
     }

@@ -565,6 +565,104 @@ std::optional<AspectRatio> parse_aspect_ratio(const V& values) {
     return AspectRatio{PreferredRatio{*ratio, is_auto}};
 }
 
+// A counter style's name, as list-style-type's keywords give them.
+std::optional<ListStyleType> counter_style(std::u32string name) {
+    name = lowered(name);
+    using L = ListStyleType;
+    static const std::pair<std::u32string_view, L> styles[] = {
+        {U"none", L::None}, {U"disc", L::Disc}, {U"circle", L::Circle}, {U"square", L::Square},
+        {U"decimal", L::Decimal}, {U"lower-alpha", L::LowerAlpha}, {U"upper-alpha", L::UpperAlpha},
+        {U"lower-latin", L::LowerAlpha}, {U"upper-latin", L::UpperAlpha}, {U"lower-roman", L::LowerRoman},
+        {U"upper-roman", L::UpperRoman}};
+    for (auto [n, style] : styles)
+        if (n == name) return style;
+    return std::nullopt;
+}
+
+// normal | none | [<string> | counter() | counters() | attr()]+.
+std::optional<Content> parse_content(const V& values) {
+    Cursor c(values);
+    Content out;
+    if (const ComponentValue* v = c.peek(); v && v->is(T::Ident)) {
+        std::u32string k = lowered(v->token()->value);
+        if (k == U"normal" || k == U"none") {
+            c.next();
+            if (!c.at_end()) return std::nullopt;
+            out.kind = k == U"none" ? Content::Kind::None : Content::Kind::Normal;
+            return out;
+        }
+    }
+    out.kind = Content::Kind::List;
+    while (const ComponentValue* v = c.next()) {
+        if (v->is(T::String)) {
+            out.items.push_back({ContentItem::Kind::String, v->token()->value, {}});
+            continue;
+        }
+        const Function* f = v->function();
+        if (!f) return std::nullopt;
+        bool comma_ok = true;
+        std::vector<std::vector<const ComponentValue*>> parts(1);
+        for (const auto& a : f->value) {
+            if (a.is_whitespace()) continue;
+            if (a.is(T::Comma)) parts.emplace_back();
+            else parts.back().push_back(&a);
+        }
+        for (const auto& p : parts) comma_ok = comma_ok && p.size() == 1;
+        if (!comma_ok) return std::nullopt;
+        std::u32string name = lowered(f->name);
+        auto ident = [&](size_t i) { return parts[i][0]->is(T::Ident) ? std::optional(parts[i][0]->token()->value) : std::nullopt; };
+        if (name == U"attr") {
+            if (parts.size() != 1 || !ident(0)) return std::nullopt;
+            out.items.push_back({ContentItem::Kind::Attr, lowered(*ident(0)), {}});
+        } else if (name == U"counter") {
+            if (parts.size() > 2 || !ident(0)) return std::nullopt;
+            ContentItem item{ContentItem::Kind::Counter, *ident(0), {}};
+            if (parts.size() == 2) {
+                auto style = ident(1) ? counter_style(*ident(1)) : std::nullopt;
+                if (!style) return std::nullopt;
+                item.style = *style;
+            }
+            out.items.push_back(item);
+        } else if (name == U"counters") {
+            if (parts.size() < 2 || parts.size() > 3 || !ident(0) || !parts[1][0]->is(T::String)) return std::nullopt;
+            ContentItem item{ContentItem::Kind::Counters, *ident(0), parts[1][0]->token()->value};
+            if (parts.size() == 3) {
+                auto style = ident(2) ? counter_style(*ident(2)) : std::nullopt;
+                if (!style) return std::nullopt;
+                item.style = *style;
+            }
+            out.items.push_back(item);
+        } else {
+            return std::nullopt;
+        }
+    }
+    if (out.items.empty()) return std::nullopt;
+    return out;
+}
+
+// none | [<counter-name> <integer>?]+, an integer left out being fallback.
+std::optional<CounterChanges> parse_counter_changes(const V& values, int fallback) {
+    Cursor c(values);
+    CounterChanges out;
+    if (const ComponentValue* v = c.peek(); v && v->token() && v->token()->is_ident(U"none")) {
+        c.next();
+        if (!c.at_end()) return std::nullopt;
+        return out;
+    }
+    while (const ComponentValue* v = c.next()) {
+        if (!v->is(T::Ident)) return std::nullopt;
+        std::u32string name = v->token()->value;
+        std::u32string low = lowered(name);
+        if (low == U"none" || low == U"initial" || low == U"inherit" || low == U"unset" || low == U"default")
+            return std::nullopt;
+        int value = fallback;
+        if (auto n = integer(c)) value = static_cast<int>(*n);
+        out.push_back({name, value});
+    }
+    if (out.empty()) return std::nullopt;
+    return out;
+}
+
 // ---- The property table ------------------------------------------------
 
 using Parse = std::function<std::optional<Specified>(Cursor&)>;
@@ -688,6 +786,13 @@ std::variant<Px, Calc> computed_math(const Math& m, double font_size, const Comp
     return Calc{std::make_shared<const CalcNode>(std::move(n)), m.non_negative};
 }
 
+// A computed length-percentage against a basis.
+double resolve_lp(const LengthPercentage& v, double basis) {
+    if (auto* px = std::get_if<Px>(&v)) return px->v;
+    if (auto* c = std::get_if<Calc>(&v)) return c->resolve(basis);
+    return std::get<Percent>(v).v * basis / 100;
+}
+
 // A length with no percentage, as pixels.
 double length_px(const Specified& v, double font_size, const ComputeContext& c) {
     if (auto* m = std::get_if<Math>(&v)) return std::get<Px>(computed_math(*m, font_size, c)).v;
@@ -797,6 +902,399 @@ Parse prop_parse(const std::vector<Property>& t, std::u32string_view name) {
     return nullptr;
 }
 
+// A value's comma-separated parts.
+std::vector<V> split_commas(const V& values) {
+    std::vector<V> parts(1);
+    for (const auto& v : values) {
+        if (v.is(T::Comma)) parts.emplace_back();
+        else parts.back().push_back(v);
+    }
+    return parts;
+}
+
+// ---- Paint effects' values -------------------------------------------
+// Each takes the element's font size and context, to compute lengths;
+// with none, it only checks the grammar.
+
+struct Lengths {
+    const ComputedStyle* style;
+    const ComputeContext* context;
+    // A length or percentage, computed if it can be.
+    std::optional<LengthPercentage> lp(Cursor& c, bool negative = true) {
+        auto v = length_percentage(c, negative);
+        if (!v) return std::nullopt;
+        if (!style) return std::holds_alternative<Percentage>(*v) ? LengthPercentage{Percent{0}} : Px{0};
+        return to_lp(*v, *style, *context);
+    }
+    std::optional<double> length(Cursor& c, bool negative = true) {
+        auto v = length_percentage(c, negative, false);
+        if (!v) return std::nullopt;
+        if (!style) return 0.0;
+        return length_px(*v, style->font_size, *context);
+    }
+    // A colour, currentcolor being the element's color.
+    std::optional<Rgba> colour_value(Cursor& c) {
+        auto v = colour(c);
+        if (!v) return std::nullopt;
+        if (auto* rgba = std::get_if<ColorValue>(&*v)) return rgba->rgba;
+        return style ? style->color : Rgba{};
+    }
+};
+
+// An angle in degrees: deg, grad, rad or turn, or 0.
+std::optional<double> angle(Cursor& c) {
+    const ComponentValue* v = c.peek();
+    if (!v || !v->token()) return std::nullopt;
+    const Token& t = *v->token();
+    if (t.is(T::Number) && t.number == 0) {
+        c.next();
+        return 0.0;
+    }
+    if (!t.is(T::Dimension)) return std::nullopt;
+    std::u32string unit = lowered(t.value);
+    double deg = unit == U"deg" ? t.number : unit == U"grad" ? t.number * 0.9 : unit == U"rad" ? t.number * 180 / M_PI
+               : unit == U"turn" ? t.number * 360 : NAN;
+    if (std::isnan(deg)) return std::nullopt;
+    c.next();
+    return deg;
+}
+
+// box-shadow: none | [inset? && <length>{2,4} && <color>?]#.
+std::optional<std::vector<Shadow>> parse_shadows(const V& values, Lengths l) {
+    std::vector<Shadow> out;
+    {
+        Cursor c(values);
+        if (c.peek() && c.peek()->token() && c.peek()->token()->is_ident(U"none")) {
+            c.next();
+            if (c.at_end()) return out;
+            return std::nullopt;
+        }
+    }
+    for (const V& part : split_commas(values)) {
+        Cursor c(part);
+        Shadow s{0, 0, 0, 0, l.style ? l.style->color : Rgba{}, false};
+        bool has_lengths = false, has_colour = false;
+        while (!c.at_end()) {
+            if (!s.inset && c.peek()->token() && c.peek()->token()->is_ident(U"inset")) {
+                c.next();
+                s.inset = true;
+            } else if (size_t at = c.save(); !has_lengths && l.length(c)) {
+                c.restore(at);
+                std::vector<double> lengths;
+                while (lengths.size() < 4) {
+                    size_t at = c.save();
+                    auto n = l.length(c, lengths.size() != 2);
+                    if (!n) {
+                        c.restore(at);
+                        break;
+                    }
+                    lengths.push_back(*n);
+                }
+                if (lengths.size() < 2) return std::nullopt;
+                s.x = lengths[0];
+                s.y = lengths[1];
+                if (lengths.size() > 2) s.blur = lengths[2];
+                if (lengths.size() > 3) s.spread = lengths[3];
+                has_lengths = true;
+            } else if (!has_colour) {
+                auto colour_value = l.colour_value(c);
+                if (!colour_value) return std::nullopt;
+                s.colour = *colour_value;
+                has_colour = true;
+            } else {
+                return std::nullopt;
+            }
+        }
+        if (!has_lengths) return std::nullopt;
+        out.push_back(s);
+    }
+    return out;
+}
+
+// transform: none | <transform-function>+, the 2D ones.
+std::optional<std::vector<TransformFunction>> parse_transform(const V& values, Lengths l) {
+    std::vector<TransformFunction> out;
+    Cursor c(values);
+    if (c.peek() && c.peek()->token() && c.peek()->token()->is_ident(U"none")) {
+        c.next();
+        if (c.at_end()) return out;
+        return std::nullopt;
+    }
+    using K = TransformFunction::Kind;
+    while (const ComponentValue* v = c.next()) {
+        const Function* f = v->function();
+        if (!f) return std::nullopt;
+        std::u32string name = lowered(f->name);
+        auto parts = split_commas(f->value);
+        TransformFunction t{K::Matrix};
+        auto numbers = [&](size_t min, size_t max, std::array<double, 6>& into) {
+            if (parts.size() < min || parts.size() > max) return false;
+            for (size_t i = 0; i < parts.size(); i++) {
+                Cursor a(parts[i]);
+                auto n = number(a, true);
+                if (!n || !a.at_end()) return false;
+                into[i] = *n;
+            }
+            return true;
+        };
+        auto angles = [&](size_t min, size_t max, std::array<double, 6>& into) {
+            if (parts.size() < min || parts.size() > max) return false;
+            for (size_t i = 0; i < parts.size(); i++) {
+                Cursor a(parts[i]);
+                auto n = angle(a);
+                if (!n || !a.at_end()) return false;
+                into[i] = *n;
+            }
+            return true;
+        };
+        auto lp = [&](const V& part) -> std::optional<LengthPercentage> {
+            Cursor a(part);
+            auto n = l.lp(a);
+            if (!n || !a.at_end()) return std::nullopt;
+            return n;
+        };
+        if (name == U"matrix") {
+            t.kind = K::Matrix;
+            if (parts.size() != 6 || !numbers(6, 6, t.values)) return std::nullopt;
+        } else if (name == U"translate" || name == U"translatex" || name == U"translatey") {
+            t.kind = K::Translate;
+            if (parts.empty() || parts.size() > (name == U"translate" ? 2u : 1u)) return std::nullopt;
+            auto first = lp(parts[0]);
+            if (!first) return std::nullopt;
+            if (name == U"translatey") t.y = *first;
+            else t.x = *first;
+            if (parts.size() == 2) {
+                auto second = lp(parts[1]);
+                if (!second) return std::nullopt;
+                t.y = *second;
+            }
+        } else if (name == U"scale" || name == U"scalex" || name == U"scaley") {
+            t.kind = K::Scale;
+            std::array<double, 6> n{};
+            if (!numbers(1, name == U"scale" ? 2 : 1, n)) return std::nullopt;
+            t.values[0] = name == U"scaley" ? 1 : n[0];
+            t.values[1] = name == U"scalex" ? 1 : name == U"scaley" ? n[0] : parts.size() == 2 ? n[1] : n[0];
+        } else if (name == U"rotate") {
+            t.kind = K::Rotate;
+            if (!angles(1, 1, t.values)) return std::nullopt;
+        } else if (name == U"skew" || name == U"skewx" || name == U"skewy") {
+            t.kind = K::Skew;
+            std::array<double, 6> a{};
+            if (!angles(1, name == U"skew" ? 2 : 1, a)) return std::nullopt;
+            t.values[0] = name == U"skewy" ? 0 : a[0];
+            t.values[1] = name == U"skewy" ? a[0] : name == U"skew" && parts.size() == 2 ? a[1] : 0;
+        } else {
+            return std::nullopt;
+        }
+        out.push_back(t);
+    }
+    if (out.empty()) return std::nullopt;
+    return out;
+}
+
+// Keywords and offsets for a position along one axis.
+// transform-origin and background-position: 1 to 4 values (CSS Values
+// 4's <position>; transform-origin takes 1 or 2 here, its z left out).
+std::optional<BackgroundPosition> parse_position(const V& values, Lengths l, bool four) {
+    std::vector<std::variant<std::u32string, LengthPercentage>> items;
+    Cursor c(values);
+    while (!c.at_end()) {
+        if (auto k = keywords({U"left", U"right", U"top", U"bottom", U"center"})(c)) items.push_back(keyword_of(*k));
+        else if (auto v = l.lp(c)) items.push_back(*v);
+        else return std::nullopt;
+    }
+    if (items.empty() || items.size() > (four ? 4u : 2u)) return std::nullopt;
+    BackgroundPosition p;
+    auto horizontal = [](const std::u32string& k) { return k == U"left" || k == U"right"; };
+    auto vertical = [](const std::u32string& k) { return k == U"top" || k == U"bottom"; };
+    auto keyword_offset = [](const std::u32string& k) -> LengthPercentage {
+        return Percent{k == U"right" || k == U"bottom" ? 100.0 : k == U"center" ? 50.0 : 0.0};
+    };
+    if (items.size() <= 2) {
+        // One value: the other is center. Two: x then y, unless keywords
+        // say otherwise.
+        auto a = items[0];
+        auto b = items.size() == 2 ? items[1] : std::variant<std::u32string, LengthPercentage>(std::u32string(U"center"));
+        auto* ak = std::get_if<std::u32string>(&a);
+        auto* bk = std::get_if<std::u32string>(&b);
+        if ((ak && vertical(*ak)) || (bk && horizontal(*bk))) {
+            if ((ak && horizontal(*ak)) || (bk && vertical(*bk))) return std::nullopt;
+            if (!ak && items.size() == 2) return std::nullopt;  // "10px top" is invalid
+            std::swap(a, b);
+            ak = std::get_if<std::u32string>(&a);
+            bk = std::get_if<std::u32string>(&b);
+        }
+        if ((ak && vertical(*ak)) || (bk && horizontal(*bk))) return std::nullopt;
+        p.x = ak ? keyword_offset(*ak) : std::get<LengthPercentage>(a);
+        p.y = bk ? keyword_offset(*bk) : std::get<LengthPercentage>(b);
+        return p;
+    }
+    // Three or four: keyword, offset? pairs, one per axis.
+    bool seen_x = false, seen_y = false;
+    for (size_t i = 0; i < items.size();) {
+        auto* k = std::get_if<std::u32string>(&items[i]);
+        if (!k) return std::nullopt;
+        std::optional<LengthPercentage> offset;
+        if (i + 1 < items.size() && std::holds_alternative<LengthPercentage>(items[i + 1])) offset = std::get<LengthPercentage>(items[i + 1]);
+        bool x;
+        if (*k == U"center") {
+            if (offset) return std::nullopt;
+            x = !seen_x;
+        } else {
+            x = horizontal(*k);
+        }
+        if (x ? seen_x : seen_y) return std::nullopt;
+        LengthPercentage value = offset ? *offset : keyword_offset(*k);
+        bool from_end = offset && (*k == U"right" || *k == U"bottom");
+        if (x) {
+            p.x = value;
+            p.from_right = from_end;
+            seen_x = true;
+        } else {
+            p.y = value;
+            p.from_bottom = from_end;
+            seen_y = true;
+        }
+        i += offset ? 2 : 1;
+    }
+    return p;
+}
+
+// linear-gradient() or repeating-linear-gradient(): [<angle> | to
+// <side-or-corner>]?, then colour stops (each with up to two
+// positions) and hints.
+std::optional<LinearGradient> parse_gradient(const Function& f, Lengths l) {
+    std::u32string name = lowered(f.name);
+    if (name != U"linear-gradient" && name != U"repeating-linear-gradient") return std::nullopt;
+    LinearGradient g;
+    g.repeating = name == U"repeating-linear-gradient";
+    auto parts = split_commas(f.value);
+    size_t first = 0;
+    {
+        Cursor c(parts[0]);
+        if (auto a = angle(c); a && c.at_end()) {
+            g.angle = *a;
+            first = 1;
+        } else if (Cursor d(parts[0]); keywords({U"to"})(d)) {
+            int x = 0, y = 0;
+            while (auto k = keywords({U"left", U"right", U"top", U"bottom"})(d)) {
+                auto w = keyword_of(*k);
+                if ((w == U"left" || w == U"right") && !x) x = w == U"left" ? -1 : 1;
+                else if ((w == U"top" || w == U"bottom") && !y) y = w == U"top" ? -1 : 1;
+                else return std::nullopt;
+            }
+            if ((!x && !y) || !d.at_end()) return std::nullopt;
+            if (x && y) g.corner = std::pair{x, y};
+            else g.angle = x > 0 ? 90 : x < 0 ? 270 : y > 0 ? 180 : 0;
+            first = 1;
+        }
+    }
+    bool last_hint = true;
+    for (size_t i = first; i < parts.size(); i++) {
+        Cursor c(parts[i]);
+        size_t at = c.save();
+        if (auto hint = l.lp(c); hint && c.at_end()) {
+            // A hint between two stops.
+            if (last_hint) return std::nullopt;
+            g.stops.push_back({std::nullopt, *hint});
+            last_hint = true;
+            continue;
+        }
+        c.restore(at);
+        std::optional<Rgba> colour_value;
+        std::vector<LengthPercentage> positions;
+        while (!c.at_end()) {
+            if (!colour_value)
+                if ((colour_value = l.colour_value(c))) continue;
+            if (auto p = l.lp(c); p && positions.size() < 2) {
+                positions.push_back(*p);
+                continue;
+            }
+            return std::nullopt;
+        }
+        if (!colour_value) return std::nullopt;
+        if (positions.empty()) g.stops.push_back({colour_value, std::nullopt});
+        for (const auto& p : positions) g.stops.push_back({colour_value, p});
+        last_hint = false;
+    }
+    if (last_hint) return std::nullopt;
+    int colours = 0;
+    for (const auto& s : g.stops) colours += s.colour.has_value();
+    if (colours < 2) return std::nullopt;
+    return g;
+}
+
+// background-image's layers: none, a gradient, or url() (kept, not
+// drawn).
+std::optional<BackgroundImage> parse_image(const ComponentValue& v, Lengths l) {
+    if (v.token() && v.token()->is_ident(U"none")) return BackgroundImage{None{}};
+    if (v.is(T::Url)) return BackgroundImage{UrlImage{v.token()->value}};
+    if (const Function* f = v.function()) {
+        if (lowered(f->name) == U"url") {
+            for (const auto& a : f->value)
+                if (a.is(T::String)) return BackgroundImage{UrlImage{a.token()->value}};
+            return std::nullopt;
+        }
+        if (auto g = parse_gradient(*f, l)) return BackgroundImage{*g};
+    }
+    return std::nullopt;
+}
+
+// background-size: [<length-percentage> | auto]{1,2} | cover | contain.
+std::optional<BackgroundSize> parse_size(const V& values, Lengths l) {
+    Cursor c(values);
+    BackgroundSize s;
+    if (auto k = keywords({U"cover", U"contain"})(c)) {
+        if (!c.at_end()) return std::nullopt;
+        s.kind = keyword_of(*k) == U"cover" ? BackgroundSize::Kind::Cover : BackgroundSize::Kind::Contain;
+        return s;
+    }
+    int n = 0;
+    while (!c.at_end() && n < 2) {
+        if (keywords({U"auto"})(c)) {
+            s.size[n++] = std::nullopt;
+            continue;
+        }
+        auto v = l.lp(c, false);
+        if (!v) return std::nullopt;
+        s.size[n++] = *v;
+    }
+    if (!n || !c.at_end()) return std::nullopt;
+    if (n == 1) s.size[1] = std::nullopt;
+    return s;
+}
+
+// clip-path: none | inset(<length-percentage>{1,4} [round
+// <'border-radius'>]?).
+std::optional<std::optional<ClipInset>> parse_clip_path(const V& values, Lengths l) {
+    Cursor c(values);
+    if (keywords({U"none"})(c)) {
+        if (!c.at_end()) return std::nullopt;
+        return std::optional<ClipInset>();
+    }
+    const ComponentValue* v = c.next();
+    if (!v || !v->function() || lowered(v->function()->name) != U"inset" || !c.at_end()) return std::nullopt;
+    Cursor a(v->function()->value);
+    std::vector<LengthPercentage> insets;
+    while (insets.size() < 4)
+        if (auto lp = l.lp(a)) insets.push_back(*lp);
+        else break;
+    if (insets.empty()) return std::nullopt;
+    while (insets.size() < 4) insets.push_back(insets.size() == 3 ? insets[1] : insets.size() == 2 ? insets[0] : insets[0]);
+    ClipInset clip{{insets[0], insets[1], insets[2], insets[3]}};
+    if (keywords({U"round"})(a)) {
+        std::vector<LengthPercentage> radii;
+        while (radii.size() < 4)
+            if (auto lp = l.lp(a, false)) radii.push_back(*lp);
+            else break;
+        if (radii.empty()) return std::nullopt;
+        while (radii.size() < 4) radii.push_back(radii.size() == 3 ? radii[1] : radii[0]);
+        clip.radii = {radii[0], radii[1], radii[2], radii[3]};
+    }
+    if (!a.at_end()) return std::nullopt;
+    return std::optional<ClipInset>(clip);
+}
+
 std::vector<Property> build_table() {
     std::vector<Property> t;
     // font-size and color come first: computing other values uses them.
@@ -903,6 +1401,175 @@ std::vector<Property> build_table() {
                      s.pointer_events = keyword_of(v) == U"none" ? PointerEvents::None : PointerEvents::Auto;
                  },
                  [](ComputedStyle& s, const ComputedStyle& p) { s.pointer_events = p.pointer_events; }});
+
+    // Generated content (CSS Generated Content 3) and counters (CSS Lists
+    // 3 section 4), kept as tokens and parsed again when computing.
+    t.push_back({U"content", false, U"normal",
+                 [](Cursor& c) -> std::optional<Specified> {
+                     V values = c.rest();
+                     if (!parse_content(values)) return std::nullopt;
+                     return Raw{values};
+                 },
+                 [](const Specified& v, ComputedStyle& s, const ComputeContext&) {
+                     s.content = *parse_content(std::get<Raw>(v).values);
+                 },
+                 [](ComputedStyle& s, const ComputedStyle& p) { s.content = p.content; }});
+    auto counters = [&](std::u32string name, int fallback, CounterChanges ComputedStyle::*field) {
+        t.push_back({name, false, U"none",
+                     [fallback](Cursor& c) -> std::optional<Specified> {
+                         V values = c.rest();
+                         if (!parse_counter_changes(values, fallback)) return std::nullopt;
+                         return Raw{values};
+                     },
+                     [fallback, field](const Specified& v, ComputedStyle& s, const ComputeContext&) {
+                         s.*field = *parse_counter_changes(std::get<Raw>(v).values, fallback);
+                     },
+                     [field](ComputedStyle& s, const ComputedStyle& p) { s.*field = p.*field; }});
+    };
+    counters(U"counter-reset", 0, &ComputedStyle::counter_reset);
+    counters(U"counter-increment", 1, &ComputedStyle::counter_increment);
+    counters(U"counter-set", 0, &ComputedStyle::counter_set);
+
+    // Paint effects, kept as tokens and parsed again when computing,
+    // for their lengths and currentcolor.
+    auto raw = [&](std::u32string name, bool inherited, std::u32string initial, std::function<bool(const V&)> valid,
+                   std::function<void(const V&, ComputedStyle&, Lengths)> set, Copy copy) {
+        t.push_back({name, inherited, initial,
+                     [valid](Cursor& c) -> std::optional<Specified> {
+                         V values = c.rest();
+                         if (!valid(values)) return std::nullopt;
+                         return Raw{std::move(values)};
+                     },
+                     [set](const Specified& v, ComputedStyle& s, const ComputeContext& c) {
+                         set(std::get<Raw>(v).values, s, Lengths{&s, &c});
+                     },
+                     copy});
+    };
+    raw(U"box-shadow", false, U"none", [](const V& v) { return parse_shadows(v, {}).has_value(); },
+        [](const V& v, ComputedStyle& s, Lengths l) { s.box_shadow = *parse_shadows(v, l); },
+        [](ComputedStyle& s, const ComputedStyle& p) { s.box_shadow = p.box_shadow; });
+    raw(U"transform", false, U"none", [](const V& v) { return parse_transform(v, {}).has_value(); },
+        [](const V& v, ComputedStyle& s, Lengths l) { s.transform = *parse_transform(v, l); },
+        [](ComputedStyle& s, const ComputedStyle& p) { s.transform = p.transform; });
+    raw(U"transform-origin", false, U"50% 50%", [](const V& v) { return parse_position(v, {}, false).has_value(); },
+        [](const V& v, ComputedStyle& s, Lengths l) {
+            auto p = *parse_position(v, l, false);
+            s.transform_origin = {p.x, p.y};
+        },
+        [](ComputedStyle& s, const ComputedStyle& p) { s.transform_origin = p.transform_origin; });
+    raw(U"background-image", false, U"none",
+        [](const V& v) {
+            for (const V& part : split_commas(v)) {
+                Cursor c(part);
+                const ComponentValue* image = c.next();
+                if (!image || !c.at_end() || !parse_image(*image, {})) return false;
+            }
+            return true;
+        },
+        [](const V& v, ComputedStyle& s, Lengths l) {
+            s.background_image.clear();
+            for (const V& part : split_commas(v)) {
+                Cursor c(part);
+                s.background_image.push_back(*parse_image(*c.next(), l));
+            }
+        },
+        [](ComputedStyle& s, const ComputedStyle& p) { s.background_image = p.background_image; });
+    raw(U"background-size", false, U"auto",
+        [](const V& v) {
+            for (const V& part : split_commas(v))
+                if (!parse_size(part, {})) return false;
+            return true;
+        },
+        [](const V& v, ComputedStyle& s, Lengths l) {
+            s.background_size.clear();
+            for (const V& part : split_commas(v)) s.background_size.push_back(*parse_size(part, l));
+        },
+        [](ComputedStyle& s, const ComputedStyle& p) { s.background_size = p.background_size; });
+    raw(U"background-position", false, U"0% 0%",
+        [](const V& v) {
+            for (const V& part : split_commas(v))
+                if (!parse_position(part, {}, true)) return false;
+            return true;
+        },
+        [](const V& v, ComputedStyle& s, Lengths l) {
+            s.background_position.clear();
+            for (const V& part : split_commas(v)) s.background_position.push_back(*parse_position(part, l, true));
+        },
+        [](ComputedStyle& s, const ComputedStyle& p) { s.background_position = p.background_position; });
+    raw(U"clip-path", false, U"none", [](const V& v) { return parse_clip_path(v, {}).has_value(); },
+        [](const V& v, ComputedStyle& s, Lengths l) { s.clip_path = *parse_clip_path(v, l); },
+        [](ComputedStyle& s, const ComputedStyle& p) { s.clip_path = p.clip_path; });
+
+    // Text (CSS Text 3 section 7.2, CSS Text Decoration 4 section 2.5).
+    t.push_back({U"letter-spacing", true, U"normal",
+                 [](Cursor& c) -> std::optional<Specified> {
+                     if (auto k = keywords({U"normal"})(c)) return k;
+                     return length_percentage(c, true, false);
+                 },
+                 [](const Specified& v, ComputedStyle& s, const ComputeContext& c) {
+                     s.letter_spacing = std::holds_alternative<Keyword>(v) ? 0 : length_px(v, s.font_size, c);
+                 },
+                 [](ComputedStyle& s, const ComputedStyle& p) { s.letter_spacing = p.letter_spacing; }});
+    t.push_back({U"text-underline-offset", true, U"auto", lp_or({U"auto"}, true),
+                 [](const Specified& v, ComputedStyle& s, const ComputeContext& c) {
+                     // A percentage is of 1em.
+                     if (std::holds_alternative<Keyword>(v)) s.text_underline_offset.reset();
+                     else s.text_underline_offset = resolve_lp(to_lp(v, s, c), s.font_size);
+                 },
+                 [](ComputedStyle& s, const ComputedStyle& p) { s.text_underline_offset = p.text_underline_offset; }});
+    // font-variant-numeric (CSS Fonts 4 section 6.7): normal, or one of
+    // each group.
+    t.push_back({U"font-variant-numeric", true, U"normal",
+                 [](Cursor& c) -> std::optional<Specified> {
+                     if (keywords({U"normal"})(c)) return Number{0};
+                     static const std::pair<std::u32string_view, unsigned> words[] = {
+                         {U"lining-nums", kLiningNums}, {U"oldstyle-nums", kOldstyleNums},
+                         {U"proportional-nums", kProportionalNums}, {U"tabular-nums", kTabularNums},
+                         {U"diagonal-fractions", kDiagonalFractions}, {U"stacked-fractions", kStackedFractions},
+                         {U"ordinal", kOrdinal}, {U"slashed-zero", kSlashedZero}};
+                     static const unsigned groups[] = {kLiningNums | kOldstyleNums, kProportionalNums | kTabularNums,
+                                                       kDiagonalFractions | kStackedFractions, kOrdinal, kSlashedZero};
+                     unsigned bits = 0;
+                     while (const ComponentValue* v = c.peek()) {
+                         if (!v->is(T::Ident)) return std::nullopt;
+                         unsigned bit = 0;
+                         for (auto [w, b] : words)
+                             if (lowered(v->token()->value) == w) bit = b;
+                         if (!bit) return std::nullopt;
+                         for (unsigned g : groups)
+                             if ((g & bit) && (bits & g)) return std::nullopt;
+                         bits |= bit;
+                         c.next();
+                     }
+                     if (!bits) return std::nullopt;
+                     return Number{static_cast<double>(bits)};
+                 },
+                 [](const Specified& v, ComputedStyle& s, const ComputeContext&) {
+                     s.font_variant_numeric = static_cast<unsigned>(std::get<Number>(v).value);
+                 },
+                 [](ComputedStyle& s, const ComputedStyle& p) { s.font_variant_numeric = p.font_variant_numeric; }});
+
+    // Controls (CSS Basic User Interface 4 sections 6.4 and 7.2).
+    t.push_back({U"accent-color", true, U"auto",
+                 [](Cursor& c) -> std::optional<Specified> {
+                     if (auto k = keywords({U"auto"})(c)) return k;
+                     return colour(c);
+                 },
+                 [](const Specified& v, ComputedStyle& s, const ComputeContext&) {
+                     if (auto* k = std::get_if<Keyword>(&v); k && k->name == U"auto") s.accent_color.reset();
+                     else s.accent_color = to_colour(v, s);
+                 },
+                 [](ComputedStyle& s, const ComputedStyle& p) { s.accent_color = p.accent_color; }});
+    t.push_back({U"appearance", false, U"none",
+                 keywords({U"none", U"auto", U"base", U"base-select", U"searchfield", U"textarea", U"checkbox",
+                           U"radio", U"menulist", U"listbox", U"meter", U"progress-bar", U"button", U"textfield",
+                           U"menulist-button"}),
+                 [](const Specified& v, ComputedStyle& s, const ComputeContext&) {
+                     // base and base-select are auto here, the widgets
+                     // having no base appearance.
+                     s.appearance = keyword_of(v) == U"none" ? Appearance::None : Appearance::Auto;
+                 },
+                 [](ComputedStyle& s, const ComputedStyle& p) { s.appearance = p.appearance; }});
 
     // Positioning (CSS Positioned Layout 3 section 2 and 3, and CSS 2.1
     // section 9.9.1's z-index).
@@ -1675,19 +2342,107 @@ const std::unordered_map<std::u32string, Shorthand>& shorthands() {
                             return out;
                         }};
 
-        // Only the colour is used; images, positions and the rest are
-        // accepted and dropped until backgrounds have them.
-        m[U"background"] = {ids_of({U"background-color"}), [](Cursor& c) -> std::optional<Longhands> {
+        // background (CSS Backgrounds 3 section 3.10): layers of an
+        // image, a position with perhaps "/ size", and the repeat,
+        // attachment and boxes, read past as there's no longhand for
+        // them here; the colour in the last layer.
+        m[U"background"] = {ids_of({U"background-color", U"background-image", U"background-position", U"background-size"}),
+                            [](Cursor& c) -> std::optional<Longhands> {
+                                V images, positions, sizes;
                                 std::optional<Specified> colour_value;
-                                while (c.peek()) {
-                                    if (!colour_value) {
-                                        if ((colour_value = colour(c))) continue;
+                                auto parts = split_commas(c.rest());
+                                auto comma = [](V& list) {
+                                    static const V comma_token = parse_component_values(U",");
+                                    if (!list.empty()) list.push_back(comma_token[0]);
+                                };
+                                auto space = [] {
+                                    static const V whitespace = parse_component_values(U" ");
+                                    return whitespace[0];
+                                };
+                                for (size_t layer = 0; layer < parts.size(); layer++) {
+                                    Cursor l(parts[layer]);
+                                    std::optional<V> image, position, size;
+                                    int repeats = 0, attachments = 0, boxes = 0;
+                                    while (!l.at_end()) {
+                                        const ComponentValue* v = l.peek();
+                                        if (!image && parse_image(*v, {})) {
+                                            image = V{*l.next()};
+                                            continue;
+                                        }
+                                        if (keywords({U"repeat-x", U"repeat-y", U"repeat", U"space", U"round", U"no-repeat"})(l)) {
+                                            if (++repeats > 2) return std::nullopt;
+                                            continue;
+                                        }
+                                        if (keywords({U"scroll", U"fixed", U"local"})(l)) {
+                                            if (++attachments > 1) return std::nullopt;
+                                            continue;
+                                        }
+                                        if (keywords({U"border-box", U"padding-box", U"content-box"})(l)) {
+                                            if (++boxes > 2) return std::nullopt;
+                                            continue;
+                                        }
+                                        if (layer + 1 == parts.size() && !colour_value)
+                                            if ((colour_value = colour(l))) continue;
+                                        if (!position) {
+                                            // The longest run of position values that parses.
+                                            size_t at = l.save();
+                                            V run;
+                                            while (const ComponentValue* p = l.peek()) {
+                                                if (p->token() && p->token()->is_delim('/')) break;
+                                                bool word = p->is(T::Ident) && (p->token()->is_ident(U"left") || p->token()->is_ident(U"right") ||
+                                                                                p->token()->is_ident(U"top") || p->token()->is_ident(U"bottom") ||
+                                                                                p->token()->is_ident(U"center"));
+                                                size_t before = l.save();
+                                                if (!word && !Lengths{}.lp(l)) {
+                                                    l.restore(before);
+                                                    break;
+                                                }
+                                                if (word) l.next();
+                                                run.push_back(*p);
+                                                run.push_back(space());
+                                            }
+                                            if (!run.empty() && parse_position(run, {}, true)) {
+                                                position = run;
+                                                if (l.peek() && l.peek()->token() && l.peek()->token()->is_delim('/')) {
+                                                    l.next();
+                                                    V size_run;
+                                                    for (int i = 0; i < 2 && l.peek(); i++) {
+                                                        size_t b = l.save();
+                                                        const ComponentValue* p = l.peek();
+                                                        if (keywords({U"cover", U"contain", U"auto"})(l) || Lengths{}.lp(l, false)) {
+                                                            size_run.push_back(*p);
+                                                            size_run.push_back(space());
+                                                        } else {
+                                                            l.restore(b);
+                                                            break;
+                                                        }
+                                                    }
+                                                    if (size_run.empty() || !parse_size(size_run, {})) return std::nullopt;
+                                                    size = size_run;
+                                                }
+                                                continue;
+                                            }
+                                            l.restore(at);
+                                        }
+                                        return std::nullopt;
                                     }
-                                    const ComponentValue* v = c.next();
-                                    if (v->block() && v->block()->open == T::LeftCurly) return std::nullopt;
+                                    comma(images);
+                                    comma(positions);
+                                    comma(sizes);
+                                    // What a layer leaves out is its longhands'
+                                    // initial values.
+                                    V i = image ? *image : ident(U"none");
+                                    V p = position ? *position : parse_component_values(U"0% 0%");
+                                    V z = size ? *size : ident(U"auto");
+                                    images.insert(images.end(), i.begin(), i.end());
+                                    positions.insert(positions.end(), p.begin(), p.end());
+                                    sizes.insert(sizes.end(), z.begin(), z.end());
                                 }
                                 return Longhands{
-                                    {id(U"background-color"), colour_value ? *colour_value : Keyword{U"transparent"}}};
+                                    {id(U"background-color"), colour_value ? *colour_value : ColorValue{Rgba{0, 0, 0, 0}}},
+                                    {id(U"background-image"), Raw{images}},
+                                    {id(U"background-position"), Raw{positions}},
+                                    {id(U"background-size"), Raw{sizes}}};
                             }};
 
         m[U"font"] = {ids_of({U"font-style", U"font-weight", U"font-size", U"line-height", U"font-family"}),

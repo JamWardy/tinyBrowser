@@ -178,6 +178,11 @@ std::vector<Declaration> presentational_hints(const dom::Element& e) {
     } else if (n == U"img") {
         size_hint(U"width", U"width", false);
         size_hint(U"height", U"height", false);
+        // Both, as integers, are its ratio until it loads (HTML 15.4.3).
+        auto w = attr(U"width"), h = attr(U"height");
+        if (w && h)
+            if (auto wi = non_negative_integer(*w), hi = non_negative_integer(*h); wi && hi)
+                hints.push_back(declaration(U"aspect-ratio", U"auto " + number_text(*wi) + U" / " + number_text(*hi)));
     }
 
     // A table's border attribute is its border width, 1px if it doesn't

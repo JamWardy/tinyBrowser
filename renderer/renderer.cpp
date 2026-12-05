@@ -282,6 +282,10 @@ public:
         dom::Element* down = down_target_;
         down_target_ = nullptr;
         if (!boxes_) return;
+        if (doc()->active) {
+            doc()->active = nullptr;
+            rendering_needed();
+        }
         dom::Element* up = outside_shadow(element_of(layout::node_at(*boxes_, x, y, scroll_y_, height_)));
         if (!up) return;
         fire_mouse(u"mouseup", *up, x, y, clicks_, 0);
@@ -708,6 +712,7 @@ private:
         boxes_.reset();
         style_engine_.reset();
         font_faces_ = fonts::FontFaces();
+        generated_.clear();
         set_up_fonts();
         display_list_.clear();
         // The page before its document: it unlinks the nodes' wrappers.
@@ -982,7 +987,7 @@ private:
         auto sheets = load_style_sheets(*doc());
         font_faces_.update(sheets);
         style_engine_->update(sheets, css::MediaValues{width_, height_, reduced_motion_});
-        boxes_ = layout::build_box_tree(*doc(), styles(), style_engine_->pseudo_styles(), std::move(boxes_));
+        boxes_ = layout::build_box_tree(*doc(), styles(), style_engine_->pseudo_styles(), std::move(boxes_), generated_);
         if (boxes_) layout::layout_tree(*boxes_, width_, height_);
         load_lazy_images();
     }
@@ -1339,6 +1344,7 @@ private:
     std::set<paint::FontId> sent_fonts_;
     std::set<int> sent_web_fonts_;
     fonts::FontFaces font_faces_;
+    layout::GeneratedTexts generated_;
     std::set<paint::ImageId> sent_images_;
     // Scrolls wait to go after the next frame, as the browser clamps them
     // to the last frame's height.

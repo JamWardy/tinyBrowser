@@ -107,6 +107,7 @@ struct DrawText [Cpp=paint::DrawText] {
     string32 text;
     int32 font;
     Colour colour;
+    double letter_spacing;
 };
 
 struct BeginOpacity [Cpp=paint::BeginOpacity] {
@@ -128,6 +129,7 @@ struct DrawControl [Cpp=paint::DrawControl] {
     bool checked;
     bool disabled;
     Colour colour;
+    Colour? accent;
 };
 
 struct DrawFocusRing [Cpp=paint::DrawFocusRing] {
@@ -157,9 +159,39 @@ struct BeginSticky [Cpp=paint::BeginSticky] {
 };
 struct EndSticky [Cpp=paint::EndSticky] {};
 
+struct DrawShadow [Cpp=paint::DrawShadow] {
+    Rect rect;
+    double[4] radii;
+    double[4] border;
+    double x;
+    double y;
+    double blur;
+    double spread;
+    Colour colour;
+    bool inset;
+};
+
+struct GradientStop [Cpp=paint::GradientStop] {
+    double offset;
+    Colour colour;
+};
+
+struct DrawGradient [Cpp=paint::DrawGradient] {
+    Rect clip;
+    double[4] radii;
+    Rect tile;
+    double[4] line;
+    array<GradientStop> stops;
+};
+
+struct BeginTransform [Cpp=paint::BeginTransform] {
+    double[6] matrix;
+};
+struct EndTransform [Cpp=paint::EndTransform] {};
+
 variant Command [Cpp=paint::Command] {
     FillRect, DrawBorder, DrawText, BeginOpacity, EndOpacity, BeginClip, EndClip, DrawControl, DrawFocusRing, DrawImage,
-    BeginFixed, EndFixed, BeginSticky, EndSticky
+    BeginFixed, EndFixed, BeginSticky, EndSticky, DrawShadow, DrawGradient, BeginTransform, EndTransform
 };
 
 // A decoded image a renderer draws, for the browser to draw with: its
@@ -183,6 +215,7 @@ struct FontRequest [Cpp=platform::FontRequest] {
     int32 weight;
     bool italic;
     int32? web_font;
+    uint32 features;
 };
 
 // A web font's bytes, sent once, before the first font made from them.

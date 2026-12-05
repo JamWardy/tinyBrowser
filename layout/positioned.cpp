@@ -126,12 +126,14 @@ private:
         // In the top layer, an absolute box's is the initial containing
         // block (CSS Positioned Layout 4 section 3.1).
         if (box.in_top_layer()) return viewport;
+        // A transformed ancestor is the containing block of either (CSS
+        // Transforms 1 section 6).
         bool fixed = box.style->position == css::Position::Fixed;
         for (const dom::Node* n = box.element->flat_parent(); n; n = n->flat_parent()) {
             const dom::Element* e = n->as_element();
             if (!e) continue;
             if (auto it = blocks_.find(e); it != blocks_.end()) {
-                if (!fixed && it->second->style->position != css::Position::Static)
+                if (is_transformed(*it->second) || (!fixed && it->second->style->position != css::Position::Static))
                     return padding_box(*it->second);
                 if (fixed) continue;
             } else if (auto in = inlines_.find(e); !fixed && in != inlines_.end()) {

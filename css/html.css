@@ -44,6 +44,10 @@ s, strike, del { text-decoration: line-through; }
 mark { background-color: yellow; color: black; }
 :link { color: #0000EE; }
 :link { text-decoration: underline; }
+/* The widgets HTML's rendering section gives a native appearance. */
+input, select, button, textarea, meter, progress { appearance: auto; }
+/* Chrome's, for links. */
+a:any-link { cursor: pointer; }
 nobr { white-space: nowrap; }
 
 /* 15.3.6 Sections and headings */

@@ -374,16 +374,16 @@ Described in `DESIGN.md`'s [The URL box](DESIGN.md#the-url-box):
 - [x] Design it in `DESIGN.md`, after reading CSS Generated Content 3,
       CSS Lists 3's counters, CSS Backgrounds 3, CSS Images 3, CSS
       Transforms 1 and CSS Masking 1
-- [ ] `::before` and `::after`, `content`, counters and `attr()`
-- [ ] `box-shadow`
-- [ ] 2D `transform`
-- [ ] `linear-gradient()` and `repeating-linear-gradient()`, with
+- [x] `::before` and `::after`, `content`, counters and `attr()`
+- [x] `box-shadow`
+- [x] 2D `transform`
+- [x] `linear-gradient()` and `repeating-linear-gradient()`, with
       `background-size` and `background-position`
-- [ ] `clip-path: inset()`
-- [ ] `letter-spacing`, `text-underline-offset` and
+- [x] `clip-path: inset()`
+- [x] `letter-spacing`, `text-underline-offset` and
       `font-variant-numeric`
-- [ ] `accent-color` and `appearance`
-- [ ] Try it by hand: the shop's cards, focus rings, skeletons and
+- [x] `accent-color` and `appearance`
+- [x] Try it by hand: the shop's cards, focus rings, skeletons and
       checkout steps
 
 ## Stage 20: SVG

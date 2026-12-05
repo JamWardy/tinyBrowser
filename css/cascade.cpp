@@ -252,6 +252,20 @@ public:
                 style->border_width[side] = 0;
         if (style->outline_style == OutlineStyle::None) style->outline_width = 0;
         style->has_viewport_units = used_viewport;
+        // A checkbox or radio drawn natively takes no padding or border,
+        // as Blink's LayoutTheme::AdjustCheckboxStyle and AdjustRadioStyle
+        // reset them, radii included.
+        if (auto* input = dynamic_cast<const forms::InputElement*>(&element);
+            input && pseudo.empty() && style->appearance == Appearance::Auto &&
+            (input->type() == forms::InputType::Checkbox || input->type() == forms::InputType::Radio)) {
+            for (int side = 0; side < 4; side++) {
+                style->padding[side] = Px{0};
+                style->border_width[side] = 0;
+                style->border_style[side] = BorderStyle::None;
+                style->border_color[side] = style->color;
+                style->border_radius[side] = Px{0};
+            }
+        }
         style->original_display = style->display;
         // In the top layer, it's positioned whatever it says (CSS
         // Positioned Layout 4 section 3.1).

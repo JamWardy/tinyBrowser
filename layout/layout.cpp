@@ -174,8 +174,11 @@ double inline_edge(const InlineBox& box, int side, double cb_width) {
     return margin + s.border_width[side] + resolve(s.padding[side], cb_width);
 }
 
-double word_width(const Word& w) { return platform::text_width(font_of(*w.run->style), w.text); }
-double space_width(const css::ComputedStyle& s) { return platform::text_width(font_of(s), U" "); }
+// letter-spacing goes after each character, as Chrome adds it.
+double word_width(const Word& w) {
+    return platform::text_width(font_of(*w.run->style), w.text) + w.run->style->letter_spacing * w.text.size();
+}
+double space_width(const css::ComputedStyle& s) { return platform::text_width(font_of(s), U" ") + s.letter_spacing; }
 
 class LineBuilder {
 public:
@@ -360,7 +363,7 @@ private:
 
     void add_text(const std::u32string& text, const TextRun* run, size_t start) {
         paint::FontId font = font_of(*run->style);
-        double w = platform::text_width(font, text);
+        double w = platform::text_width(font, text) + run->style->letter_spacing * text.size();
         auto& fragments = line_.fragments;
         if (!fragments.empty() && fragments.back().run == run && fragments.back().x + fragments.back().width == x_ &&
             fragments.back().start + fragments.back().text.size() == start) {
@@ -606,7 +609,7 @@ struct ControlSize {
 };
 ControlSize control_size(const BlockBox& box) {
     const dom::Element* e = box.element;
-    if (!e) return {};
+    if (!e || box.pseudo != BlockBox::Pseudo::None) return {};
     const auto& s = *box.style;
     if (auto* input = dynamic_cast<const forms::InputElement*>(e)) {
         using T = forms::InputType;
@@ -641,7 +644,7 @@ ControlSize control_size(const BlockBox& box) {
 // Form controls in normal flow take their own width, not their
 // containing block's, as Chrome's do.
 bool is_control(const BlockBox& box) {
-    return dynamic_cast<const forms::Control*>(box.element) != nullptr;
+    return box.pseudo == BlockBox::Pseudo::None && dynamic_cast<const forms::Control*>(box.element) != nullptr;
 }
 
 // Moves a block's contents down, for align-content.

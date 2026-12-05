@@ -3,6 +3,7 @@
 // testing both go by.
 
 #include <algorithm>
+#include <cmath>
 
 #include "layout/internal.h"
 #include "layout/layout.h"
@@ -23,6 +24,14 @@ bool is_ancestor(const BlockBox& a, const BlockBox& b) {
     return false;
 }
 
+
+Matrix multiply(const Matrix& a, const Matrix& b) {
+    return {a[0] * b[0] + a[2] * b[1],        a[1] * b[0] + a[3] * b[1],
+            a[0] * b[2] + a[2] * b[3],        a[1] * b[2] + a[3] * b[3],
+            a[0] * b[4] + a[2] * b[5] + a[4], a[1] * b[4] + a[3] * b[5] + a[5]};
+}
+
+double radians(double degrees) { return degrees * M_PI / 180; }
 
 void collect(const BlockBox& box, std::vector<const BlockBox*>& layers) {
     for_each_child(box, [&](const BlockBox& child) {
@@ -49,15 +58,16 @@ const BlockBox* containing_box(const BlockBox& box) {
     bool fixed = box.style->position == css::Position::Fixed;
     if (!fixed && box.style->position != css::Position::Absolute) return box.parent;
     for (const BlockBox* p = box.parent; p; p = p->parent)
-        if (!fixed && (p->style->position != css::Position::Static || !p->parent)) return p;
+        if (is_transformed(*p) || (!fixed && (p->style->position != css::Position::Static || !p->parent))) return p;
     return nullptr;
 }
 
 bool creates_stacking_context(const BlockBox& box) {
     const auto& s = *box.style;
     if (!box.parent || box.in_top_layer()) return true;
-    // CSS Color 4's opacity.
-    if (s.opacity < 1) return true;
+    // CSS Color 4's opacity, CSS Transforms 1's transform and CSS Masking
+    // 1's clip-path.
+    if (s.opacity < 1 || is_transformed(box) || s.clip_path) return true;
     switch (s.position) {
     case css::Position::Fixed:
     case css::Position::Sticky: return true;
@@ -66,6 +76,63 @@ bool creates_stacking_context(const BlockBox& box) {
     case css::Position::Static: return s.z_index && in_flex_or_grid(box);
     }
     return false;
+}
+
+std::optional<Matrix> transform_of(const BlockBox& box) {
+    const auto& s = *box.style;
+    if (s.transform.empty()) return std::nullopt;
+    paint::Rect r = page_rect(box);
+    auto lp = [](const css::LengthPercentage& v, double basis) {
+        if (auto* px = std::get_if<css::Px>(&v)) return px->v;
+        if (auto* c = std::get_if<css::Calc>(&v)) return c->resolve(basis);
+        return std::get<css::Percent>(v).v * basis / 100;
+    };
+    double ox = r.x + lp(s.transform_origin[0], r.width), oy = r.y + lp(s.transform_origin[1], r.height);
+    Matrix m{1, 0, 0, 1, ox, oy};
+    using K = css::TransformFunction::Kind;
+    for (const auto& f : s.transform) {
+        Matrix step{1, 0, 0, 1, 0, 0};
+        const auto& v = f.values;
+        switch (f.kind) {
+        case K::Matrix: step = {v[0], v[1], v[2], v[3], v[4], v[5]}; break;
+        case K::Translate: step = {1, 0, 0, 1, lp(f.x, r.width), lp(f.y, r.height)}; break;
+        case K::Scale: step = {v[0], 0, 0, v[1], 0, 0}; break;
+        case K::Rotate: {
+            double a = radians(v[0]);
+            step = {std::cos(a), std::sin(a), -std::sin(a), std::cos(a), 0, 0};
+            break;
+        }
+        case K::Skew: step = {1, std::tan(radians(v[1])), std::tan(radians(v[0])), 1, 0, 0}; break;
+        }
+        m = multiply(m, step);
+    }
+    return multiply(m, Matrix{1, 0, 0, 1, -ox, -oy});
+}
+
+std::optional<Matrix> inverse(const Matrix& m) {
+    double det = m[0] * m[3] - m[1] * m[2];
+    if (det == 0) return std::nullopt;
+    return Matrix{m[3] / det,  -m[1] / det, -m[2] / det, m[0] / det, (m[2] * m[5] - m[3] * m[4]) / det,
+                  (m[1] * m[4] - m[0] * m[5]) / det};
+}
+
+std::optional<std::pair<paint::Rect, paint::Radii>> clip_path_of(const BlockBox& box) {
+    const auto& clip = box.style->clip_path;
+    if (!clip) return std::nullopt;
+    paint::Rect r = page_rect(box);
+    auto lp = [](const css::LengthPercentage& v, double basis) {
+        if (auto* px = std::get_if<css::Px>(&v)) return px->v;
+        if (auto* c = std::get_if<css::Calc>(&v)) return c->resolve(basis);
+        return std::get<css::Percent>(v).v * basis / 100;
+    };
+    // Its insets are of the border box, the reference box; insets past
+    // it leave nothing.
+    double top = lp(clip->inset[css::kTop], r.height), bottom = lp(clip->inset[css::kBottom], r.height);
+    double left = lp(clip->inset[css::kLeft], r.width), right = lp(clip->inset[css::kRight], r.width);
+    paint::Rect rect{r.x + left, r.y + top, std::max(0.0, r.width - left - right), std::max(0.0, r.height - top - bottom)};
+    paint::Radii radii;
+    for (int i = 0; i < 4; i++) radii[i] = lp(clip->radii[i], std::min(rect.width, rect.height));
+    return std::pair{rect, radii};
 }
 
 bool is_layer(const BlockBox& box) {

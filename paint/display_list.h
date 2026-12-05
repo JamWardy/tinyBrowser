@@ -37,14 +37,52 @@ struct DrawBorder {
     Radii radii{};
 };
 
-// Text in a font, its baseline starting at (x, baseline).
+// Text in a font, its baseline starting at (x, baseline), with
+// letter_spacing added after each character.
 struct DrawText {
     double x;
     double baseline;
     std::u32string text;
     FontId font;
     Colour colour;
+    double letter_spacing = 0;
 };
+
+// A box-shadow (CSS Backgrounds 3 section 6.1) of a border box with
+// these radii: outside it, or for an inset one inside its padding box,
+// whose border widths these are.
+struct DrawShadow {
+    Rect rect;
+    Radii radii;
+    std::array<double, 4> border;
+    double x, y, blur, spread;
+    Colour colour;
+    bool inset;
+};
+
+// A linear gradient's stop: where it is along the gradient line, from 0
+// to 1.
+struct GradientStop {
+    double offset;
+    Colour colour;
+};
+// A gradient image tiled over a painting area with rounded corners: the
+// tile at one place, the gradient line's ends in it, relative to its
+// corner, and its stops (CSS Images 3 section 3.1).
+struct DrawGradient {
+    Rect clip;
+    Radii radii;
+    Rect tile;
+    std::array<double, 4> line;  // x0, y0, x1, y1
+    std::vector<GradientStop> stops;
+};
+
+// What's drawn between these is transformed by the matrix: x' = a x + c
+// y + e, y' = b x + d y + f.
+struct BeginTransform {
+    std::array<double, 6> matrix;
+};
+struct EndTransform {};
 
 // What's drawn between these is drawn as a group, then blended at this
 // opacity.
@@ -70,6 +108,7 @@ struct DrawControl {
     bool checked;
     bool disabled;
     Colour colour;  // the arrow's
+    std::optional<Colour> accent;  // a checked box's or radio's fill, else the system's
 };
 
 // outline: auto, a ring around the rectangle in the system's focus
@@ -120,7 +159,8 @@ struct BeginSticky {
 struct EndSticky {};
 
 using Command = std::variant<FillRect, DrawBorder, DrawText, BeginOpacity, EndOpacity, BeginClip, EndClip, DrawControl,
-                             DrawFocusRing, DrawImage, BeginFixed, EndFixed, BeginSticky, EndSticky>;
+                             DrawFocusRing, DrawImage, BeginFixed, EndFixed, BeginSticky, EndSticky, DrawShadow,
+                             DrawGradient, BeginTransform, EndTransform>;
 using DisplayList = std::vector<Command>;
 
 }  // namespace paint

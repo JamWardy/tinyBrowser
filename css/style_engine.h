@@ -27,7 +27,7 @@ struct InvalidationSet {
 // The styles of elements' pseudo-elements that generate boxes, by their
 // originating elements: only those some rule styles.
 struct PseudoStyles {
-    StyleMap backdrop;
+    StyleMap backdrop, before, after;
 };
 
 class StyleEngine : public dom::ChangeObserver {
@@ -61,6 +61,7 @@ private:
     void recalc(dom::Element& element, const ComputedStyle& parent, Propagate propagate);
     void update_backdrops();
     bool media_results_changed(const std::vector<const StyleSheet*>& sheets, const MediaValues& media);
+    void update_pseudo(StyleMap& map, dom::Element& element, const ComputedStyle& style, std::u32string_view name);
 
     dom::Document& document_;
     StyleMap styles_;
