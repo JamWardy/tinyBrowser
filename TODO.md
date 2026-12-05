@@ -1,7 +1,7 @@
 # TODO
 
-How it works is in `DESIGN.md`. The stages are the ones there, and in
-`../TODO.md`'s step 6.
+How it works is in [DESIGN.md](DESIGN.md), by part; its "Stages" table
+lists these stages, which are also `../TODO.md`'s step 6.
 
 ```
 tinybrowser/
@@ -26,7 +26,9 @@ tinybrowser/
 
 ## Stage 1: fetch and show text
 
-As in `DESIGN.md`:
+Described in `DESIGN.md`'s [URLs](DESIGN.md#urls), [The
+network](DESIGN.md#the-network) and [Decoding and HTML
+parsing](DESIGN.md#decoding-and-html-parsing):
 
 - [x] Design it in `DESIGN.md`, after reading the specs for it
 - [x] The `Makefile`, `compile_flags.txt` and `.gitignore`
@@ -47,7 +49,11 @@ As in `DESIGN.md`:
 
 ## Stage 2: the DOM, layout and drawing
 
-As in `DESIGN.md`:
+Described in `DESIGN.md`'s [The DOM](DESIGN.md#the-dom), [Decoding and
+HTML parsing](DESIGN.md#decoding-and-html-parsing),
+[Layout](DESIGN.md#layout), [Paint and the
+window](DESIGN.md#paint-and-the-window) and [Navigation and
+history](DESIGN.md#navigation-and-history):
 
 - [x] Design it in `DESIGN.md`, after reading the specs for it
 - [x] The nodes, in `dom/`
@@ -69,7 +75,10 @@ As in `DESIGN.md`:
 
 ## Stage 3: CSS
 
-As in `DESIGN.md`, in three parts, each tried by hand and committed.
+Described in `DESIGN.md`'s [CSS](DESIGN.md#css),
+[Layout](DESIGN.md#layout) and [Paint and the
+window](DESIGN.md#paint-and-the-window); built in three parts, each
+tried by hand and committed.
 Parts 1 and 2 were built together, as both rewrite layout:
 
 - [x] Design it in `DESIGN.md`, after reading the specs for it
@@ -110,7 +119,7 @@ Part 3, flexbox:
 
 ## Stage 4: grid
 
-As in `DESIGN.md`:
+Described in `DESIGN.md`'s [Grid](DESIGN.md#grid):
 
 - [x] Design it in `DESIGN.md`, after reading the spec for it
 - [x] The grid properties and shorthands, in `css/properties.cpp`
@@ -124,7 +133,7 @@ As in `DESIGN.md`:
 
 ## Stage 5: tables
 
-As in `DESIGN.md`:
+Described in `DESIGN.md`'s [Tables](DESIGN.md#tables):
 
 - [x] Design it in `DESIGN.md`, after reading the specs for it
 - [x] The table properties, `vertical-align` for cells, the default
@@ -142,7 +151,8 @@ As in `DESIGN.md`:
 
 ## Stage 6: forms
 
-As in `DESIGN.md`:
+Described in `DESIGN.md`'s [Forms and
+editing](DESIGN.md#forms-and-editing):
 
 - [x] Design it in `DESIGN.md`, after reading the specs for it
 - [x] Shadow roots in `dom/`, and the form elements' classes and state
@@ -167,7 +177,9 @@ As in `DESIGN.md`:
 
 ## Stage 7: JavaScript
 
-As in `DESIGN.md`:
+Described in `DESIGN.md`'s [The JavaScript
+engine](DESIGN.md#the-javascript-engine) and [Scripts in a
+page](DESIGN.md#scripts-in-a-page):
 
 - [x] Design it in `DESIGN.md`, after reading the specs for it
 - [x] The tokeniser and parser, in `js/`
@@ -189,7 +201,8 @@ As in `DESIGN.md`:
 
 ## Stage 8: origins
 
-As in `DESIGN.md`:
+Described in `DESIGN.md`'s [The network](DESIGN.md#the-network) and
+[Storage](DESIGN.md#storage):
 
 - [x] Design it in `DESIGN.md`, after reading the specs for it
 - [x] Main fetch, in `net/fetch.cpp`: modes, credentials, the `Origin`
@@ -205,7 +218,8 @@ As in `DESIGN.md`:
 
 ## Stage 9: bytecode
 
-As in `DESIGN.md`:
+Described in `DESIGN.md`'s [The JavaScript
+engine](DESIGN.md#the-javascript-engine):
 
 - [x] Design it in `DESIGN.md`, after reading V8's docs on Ignition
 - [x] The bytecode format: opcodes, operand widths, the constant pool,
@@ -222,7 +236,10 @@ As in `DESIGN.md`:
 
 ## Stage 10: processes
 
-As in `DESIGN.md`:
+Described in `DESIGN.md`'s [Processes and
+IPC](DESIGN.md#processes-and-ipc), [Navigation and
+history](DESIGN.md#navigation-and-history) and
+[Storage](DESIGN.md#storage):
 
 - [x] Design it in `DESIGN.md`, after reading Chromium's docs on its
       process model
@@ -245,7 +262,7 @@ As in `DESIGN.md`:
 
 ## Stage 11: the URL box
 
-As in `DESIGN.md`:
+Described in `DESIGN.md`'s [The URL box](DESIGN.md#the-url-box):
 
 - [x] Design it in `DESIGN.md`, after reading Chromium's omnibox and URL
       fixer
@@ -256,3 +273,150 @@ As in `DESIGN.md`:
 - [x] Try it by hand: typing `localhost:8080`, `127.0.0.1:8765/two.html`,
       a full URL and `red lamp`; ⌘L and Escape; the URL after a link,
       `pushState`, Back and a redirect
+
+## Stage 12: Blob, File and images
+
+- [x] Design it in `DESIGN.md`, after reading the File API, Fetch's
+      body handling and the HTML spec's images
+- [ ] `Blob` and `File`: the constructors, `size`, `type`, `name`,
+      `lastModified`, `slice()` and `text()`; not the `ArrayBuffer`
+      parts, as the engine has none
+- [ ] Blobs' bytes kept in the browser process, the renderer holding
+      an id, as Chrome's blob registry does
+- [ ] `fetch()` with a `Blob` body, and `Response.blob()`
+- [ ] `URL.createObjectURL`, `URL.revokeObjectURL`, and the blob URL
+      store in the browser process, `blob:` URLs served by its fetch
+- [ ] `<img>`: fetching, decoding with ImageIO in the renderer, layout
+      as a replaced element, and drawing, the decoded pixels sent to
+      the browser once per image; an animated GIF's first frame
+- [ ] `loading="lazy"`: loading once layout puts the image near the
+      window
+- [ ] `aspect-ratio` and `object-fit`
+- [ ] Try it by hand: every shop page loading, thumbnails, the item
+      page and photo previews
+
+## Stage 13: incremental style and layout
+
+- [x] Design it in `DESIGN.md`, after reading Blink's style
+      invalidation, style recalc and LayoutNG's layout cache
+- [ ] Style marked dirty by DOM changes, with Blink's invalidation sets
+      for class, id and attribute changes, and only marked subtrees
+      restyled
+- [ ] Custom properties shared between parent and child, as Blink's
+      `StyleInheritedVariables`
+- [ ] The box tree kept between frames, rebuilt only under restyled
+      elements
+- [ ] Boxes marked as needing layout, and each box's last result
+      reused when its constraints are the same and nothing inside
+      changed
+- [ ] Box positions relative to their parent, in layout, paint and hit
+      testing
+- [ ] Try it by hand: every shop page, typing in a field, and the
+      home page's load time measured against stage 12's
+
+## Stage 14: positioning
+
+- [x] Design it in `DESIGN.md`, after reading CSS Positioned Layout 3,
+      CSS 2.1's Appendix E and CSS Values 4's math functions
+- [ ] `position`: `static`, `relative`, `absolute`, `fixed` and
+      `sticky`, with `inset` and its longhands
+- [ ] `z-index` and stacking contexts, in paint order
+- [ ] `calc()`, `min()`, `max()` and `clamp()`, for lengths and numbers
+- [ ] Try it by hand: the shop's toasts, sticky filters and visually
+      hidden labels
+
+## Stage 15: dialogs
+
+- [x] Design it in `DESIGN.md`, after reading the HTML spec's `dialog`
+      element and the top layer
+- [ ] `<dialog>`: `open`, `show()`, `showModal()`, `close()` and
+      `returnValue`, and the `close` and `cancel` events
+- [ ] The top layer, `::backdrop`, and the page behind a modal made
+      inert
+- [ ] Escape closing a modal
+- [ ] Try it by hand: the shop's cart drawer
+
+## Stage 16: web fonts
+
+- [x] Design it in `DESIGN.md`, after reading CSS Fonts 4's
+      `@font-face`
+- [ ] `@font-face`: `font-family`, `src` with `url()` and `format()`,
+      weight ranges and `font-display`
+- [ ] Fonts fetched, loaded with CoreText in the renderer, and passed
+      to the browser process to draw with
+- [ ] Try it by hand: the shop in Source Serif 4 and Fraunces
+
+## Stage 17: media queries and `:has()`
+
+- [x] Design it in `DESIGN.md`, after reading Media Queries 5 and
+      Selectors 4's `:has()`
+- [ ] `@media`: widths and `prefers-reduced-motion`, styled again when
+      the window is resized
+- [ ] `:has()`
+- [ ] Try it by hand: the shop at narrow and wide sizes, and checkout
+      with and without its summary
+
+## Stage 18: the pointer
+
+- [x] Design it in `DESIGN.md`, after reading UI Events, Pointer
+      Events and Selectors 4's `:hover` and `:active`
+- [ ] Mouse moves from the window to the renderer
+- [ ] `mousemove`, `mouseover`, `mouseout`, `mouseenter` and
+      `mouseleave`
+- [ ] `:hover` and `:active`
+- [ ] `cursor` and `pointer-events`
+- [ ] Tooltips from `title`
+- [ ] Try it by hand: the shop's hover states, cursors and the chart's
+      tooltips
+
+## Stage 19: generated content and paint effects
+
+- [x] Design it in `DESIGN.md`, after reading CSS Generated Content 3,
+      CSS Lists 3's counters, CSS Backgrounds 3, CSS Images 3, CSS
+      Transforms 1 and CSS Masking 1
+- [ ] `::before` and `::after`, `content`, counters and `attr()`
+- [ ] `box-shadow`
+- [ ] 2D `transform`
+- [ ] `linear-gradient()` and `repeating-linear-gradient()`, with
+      `background-size` and `background-position`
+- [ ] `clip-path: inset()`
+- [ ] `letter-spacing`, `text-underline-offset` and
+      `font-variant-numeric`
+- [ ] `accent-color` and `appearance`
+- [ ] Try it by hand: the shop's cards, focus rings, skeletons and
+      checkout steps
+
+## Stage 20: SVG
+
+- [x] Design it in `DESIGN.md`, after reading SVG 2
+- [ ] `<svg>` as a replaced element, with `viewBox` and
+      `preserveAspectRatio`
+- [ ] `<rect>` and `<line>`, with `fill` and `stroke` from attributes and CSS,
+      and `<title>` tooltips
+- [ ] Try it by hand: the sales chart on Your listings
+
+## Stage 21: files and drag and drop
+
+- [x] Design it in `DESIGN.md`, after reading the HTML spec's file
+      inputs and drag and drop
+- [ ] `<input type=file>`: the browser process's file picker, the
+      files read there and sent to the renderer, and `FileList`
+- [ ] The drag-and-drop model: `draggable`, `dragstart`, `dragover`,
+      `dragleave`, `drop` and `dragend`, and `DataTransfer`
+- [ ] Files dropped on the window from Finder
+- [ ] Try it by hand: adding, dropping and reordering photos on Sell
+      and Your listings
+
+## Stage 22: animations, IntersectionObserver and dates
+
+- [x] Design it in `DESIGN.md`, after reading CSS Animations 1, CSS
+      Transitions 1, Intersection Observer and ECMA-402's
+      `DateTimeFormat`
+- [ ] `@keyframes`, `animation` and `transition`, run on frames
+- [ ] Animated GIFs, played on the same frames
+- [ ] `IntersectionObserver`
+- [ ] `Intl.DateTimeFormat` on CoreFoundation's date formatter, and
+      `toLocaleDateString`, `toLocaleTimeString` and `toLocaleString`
+      calling it, as ECMA-402 says
+- [ ] Try it by hand: the shop's shimmer, drawer and toasts; infinite
+      scroll on search; dates on orders and reviews
