@@ -9,6 +9,11 @@ enum Destination [Cpp=net::Destination] { Document, Style, Script, Fetch, Image,
 enum ResponseType [Cpp=net::ResponseType] { Basic, Cors, Opaque };
 enum BorderStyle [Cpp=css::BorderStyle] { None, Hidden, Solid, Dashed, Dotted, Double, Groove, Ridge, Inset, Outset };
 enum ControlKind [Cpp=paint::DrawControl::Kind] { Checkbox, Radio, SelectArrow, BrokenImage };
+enum MouseCursor [Cpp=css::MouseCursor] {
+    Auto, Default, None, ContextMenu, Help, Pointer, Progress, Wait, Cell, Crosshair, Text, VerticalText, Alias,
+    Copy, Move, NoDrop, NotAllowed, Grab, Grabbing, EResize, NResize, NeResize, NwResize, SResize, SeResize,
+    SwResize, WResize, EwResize, NsResize, NeswResize, NwseResize, ColResize, RowResize, AllScroll, ZoomIn, ZoomOut
+};
 
 struct Header [Cpp=net::Header] {
     string name;
@@ -222,6 +227,8 @@ interface Renderer {
     MouseDragged(double x, double y);
     MouseUp(double x, double y);
     MouseMoved(double x, double y);
+    // The pointer left the window.
+    MouseExited();
     // Whether the page scrolled something of its own with it.
     Wheel(double x, double y, double dy) => (bool handled);
     // False if the page cancelled it.
@@ -236,6 +243,9 @@ interface RendererHost {
     Frame(array<Command> list, array<WebFont> web_fonts, array<Font> fonts, array<Image> images, double height,
           bool new_document);
     SetTitle(string title);
+    // The pointer's cursor, and the tooltip for where it is, if any.
+    SetCursor(MouseCursor cursor);
+    SetTooltip(string16 text);
     ScrollTo(double y);
     ScrollIntoView(double top, double bottom);
 

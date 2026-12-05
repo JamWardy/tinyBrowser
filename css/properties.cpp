@@ -862,6 +862,48 @@ std::vector<Property> build_table() {
                  },
                  [](ComputedStyle& s, const ComputedStyle& p) { s.display = p.display; }});
 
+    // cursor: [<url> [<x> <y>]?,]* <keyword>; the images are read past,
+    // and the keyword used (CSS Basic User Interface 4 section 5.1.1).
+    static const std::u32string_view cursors[] = {
+        U"auto", U"default", U"none", U"context-menu", U"help", U"pointer", U"progress", U"wait", U"cell",
+        U"crosshair", U"text", U"vertical-text", U"alias", U"copy", U"move", U"no-drop", U"not-allowed", U"grab",
+        U"grabbing", U"e-resize", U"n-resize", U"ne-resize", U"nw-resize", U"s-resize", U"se-resize", U"sw-resize",
+        U"w-resize", U"ew-resize", U"ns-resize", U"nesw-resize", U"nwse-resize", U"col-resize", U"row-resize",
+        U"all-scroll", U"zoom-in", U"zoom-out"};
+    t.push_back({U"cursor", true, U"auto",
+                 [](Cursor& c) -> std::optional<Specified> {
+                     for (;;) {
+                         const ComponentValue* v = c.peek();
+                         bool image = v && (v->is(T::Url) || (v->function() && lowered(v->function()->name) == U"url"));
+                         if (!image) break;
+                         c.next();
+                         if (number(c, true)) {
+                             if (!number(c, true)) return std::nullopt;
+                         }
+                         const ComponentValue* comma = c.next();
+                         if (!comma || !comma->is(T::Comma)) return std::nullopt;
+                     }
+                     const ComponentValue* v = c.peek();
+                     if (!v || !v->is(T::Ident)) return std::nullopt;
+                     std::u32string k = lowered(v->token()->value);
+                     if (std::find(std::begin(cursors), std::end(cursors), k) == std::end(cursors)) return std::nullopt;
+                     c.next();
+                     return Keyword{k};
+                 },
+                 [](const Specified& v, ComputedStyle& s, const ComputeContext&) {
+                     auto k = keyword_of(v);
+                     for (size_t i = 0; i < std::size(cursors); i++)
+                         if (cursors[i] == k) s.cursor = static_cast<MouseCursor>(i);
+                 },
+                 [](ComputedStyle& s, const ComputedStyle& p) { s.cursor = p.cursor; }});
+    // pointer-events: auto or none, as HTML uses it (CSS Basic User
+    // Interface 4 section 6.2).
+    t.push_back({U"pointer-events", true, U"auto", keywords({U"auto", U"none"}),
+                 [](const Specified& v, ComputedStyle& s, const ComputeContext&) {
+                     s.pointer_events = keyword_of(v) == U"none" ? PointerEvents::None : PointerEvents::Auto;
+                 },
+                 [](ComputedStyle& s, const ComputedStyle& p) { s.pointer_events = p.pointer_events; }});
+
     // Positioning (CSS Positioned Layout 3 section 2 and 3, and CSS 2.1
     // section 9.9.1's z-index).
     t.push_back({U"position", false, U"static", keywords({U"static", U"relative", U"absolute", U"fixed", U"sticky"}),

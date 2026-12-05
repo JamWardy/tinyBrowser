@@ -45,6 +45,7 @@ struct PseudoClass {
         // :has(), and the element its relative selectors are anchored at,
         // which ends each of them.
         Has, HasAnchor,
+        Hover, Active,
     };
     Kind kind;
     Nth nth;

@@ -270,7 +270,8 @@ private:
                 {U"placeholder-shown", K::PlaceholderShown}, {U"required", K::Required},
                 {U"optional", K::Optional}, {U"read-only", K::ReadOnly}, {U"read-write", K::ReadWrite},
                 {U"valid", K::Valid}, {U"invalid", K::Invalid}, {U"user-valid", K::UserValid},
-                {U"user-invalid", K::UserInvalid}, {U"modal", K::Modal},
+                {U"user-invalid", K::UserInvalid}, {U"modal", K::Modal}, {U"hover", K::Hover},
+                {U"active", K::Active},
             };
             for (auto [name, kind] : names)
                 if (iequals(t->value, name)) return PseudoClass{kind, {}, nullptr};
@@ -442,6 +443,18 @@ bool matches_any(const SelectorList& list, const dom::Element& e) {
 
 bool matches_from(const ComplexSelector& s, size_t i, const dom::Element& e);
 
+// :hover and :active (HTML 4.16.3): the element the pointer designates
+// or activates, its flat tree ancestors, and the labeled control of a
+// label among them.
+bool designated_or_activated(const dom::Element& e, const dom::Element* pointed) {
+    for (const dom::Node* n = pointed; n; n = n->flat_parent()) {
+        if (n == &e) return true;
+        const dom::Element* a = n->as_element();
+        if (a && a->is_html(U"label") && forms::labeled_control(*a) == &e) return true;
+    }
+    return false;
+}
+
 // The :has() element its relative selectors are being matched against.
 const dom::Element* g_anchor = nullptr;
 
@@ -560,6 +573,8 @@ bool matches_simple(const SimpleSelector& simple, const dom::Element& e) {
     }
     case K::Not: return !matches_any(*p.list, e);
     case K::Has: return matches_has(*p.list, e);
+    case K::Hover: return designated_or_activated(e, e.document().hovered);
+    case K::Active: return designated_or_activated(e, e.document().active);
     case K::HasAnchor: return &e == g_anchor;
     case K::Is:
     case K::Where: return matches_any(*p.list, e);

@@ -360,13 +360,13 @@ Described in `DESIGN.md`'s [The URL box](DESIGN.md#the-url-box):
 
 - [x] Design it in `DESIGN.md`, after reading UI Events, Pointer
       Events and Selectors 4's `:hover` and `:active`
-- [ ] Mouse moves from the window to the renderer
-- [ ] `mousemove`, `mouseover`, `mouseout`, `mouseenter` and
+- [x] Mouse moves from the window to the renderer
+- [x] `mousemove`, `mouseover`, `mouseout`, `mouseenter` and
       `mouseleave`
-- [ ] `:hover` and `:active`
-- [ ] `cursor` and `pointer-events`
-- [ ] Tooltips from `title`
-- [ ] Try it by hand: the shop's hover states, cursors and the chart's
+- [x] `:hover` and `:active`
+- [x] `cursor` and `pointer-events`
+- [x] Tooltips from `title`
+- [x] Try it by hand: the shop's hover states, cursors and the chart's
       tooltips
 
 ## Stage 19: generated content and paint effects

@@ -16,7 +16,7 @@ using C = ComplexSelector::Combinator;
 constexpr K kStateKinds[] = {
     K::Link,          K::AnyLink,          K::Checked,  K::Disabled, K::Enabled,   K::Focus,
     K::FocusVisible,  K::FocusWithin,      K::PlaceholderShown, K::Required, K::Optional,
-    K::ReadOnly,      K::ReadWrite,        K::Valid,    K::Invalid,  K::UserValid, K::UserInvalid, K::Modal,
+    K::ReadOnly,      K::ReadWrite,        K::Valid,    K::Invalid,  K::UserValid, K::UserInvalid, K::Modal, K::Hover, K::Active,
 };
 
 bool is_state(K kind) {

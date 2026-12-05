@@ -240,6 +240,11 @@ public:
         focus_visible_ = element && visible;
     }
 
+    // The element the pointer designates (:hover), and the one being
+    // activated with it held down (:active), as the renderer last found.
+    Element* hovered = nullptr;
+    Element* active = nullptr;
+
     // The top layer (CSS Positioned Layout 4 section 3): elements drawn
     // over the page in this order, the last on top. Only modal dialogs
     // go in it here.

@@ -138,6 +138,22 @@ static UrlBox* g_url_box = nil;
     g_client->mouse_moved(p.x, p.y);
 }
 
+- (void)mouseExited:(NSEvent*)event {
+    g_client->mouse_exited();
+}
+
+// One tracking area over the whole view, for mouseExited:.
+- (void)updateTrackingAreas {
+    [super updateTrackingAreas];
+    for (NSTrackingArea* area in self.trackingAreas) [self removeTrackingArea:area];
+    [self addTrackingArea:[[NSTrackingArea alloc]
+                              initWithRect:NSZeroRect
+                                   options:NSTrackingMouseEnteredAndExited | NSTrackingActiveInKeyWindow |
+                                           NSTrackingInVisibleRect
+                                     owner:self
+                                  userInfo:nil]];
+}
+
 // A key as KeyboardEvent describes it: its key value and its code.
 - (platform::WindowClient::Key)keyFor:(NSEvent*)event {
     platform::WindowClient::Key k{};
@@ -394,6 +410,54 @@ void set_url(const std::string& url) {
         g_url_field.stringValue = [NSString stringWithUTF8String:url.c_str()];
         g_url_field.textColor = NSColor.labelColor;
     }
+}
+
+namespace {
+NSCursor* g_cursor = nil;
+
+// macOS's own cursors for CSS's; those it has none for are the arrow.
+NSCursor* ns_cursor(css::MouseCursor c) {
+    using C = css::MouseCursor;
+    switch (c) {
+    case C::Pointer: return NSCursor.pointingHandCursor;
+    case C::Text: return NSCursor.IBeamCursor;
+    case C::VerticalText: return NSCursor.IBeamCursorForVerticalLayout;
+    case C::Crosshair: return NSCursor.crosshairCursor;
+    case C::NotAllowed:
+    case C::NoDrop: return NSCursor.operationNotAllowedCursor;
+    case C::Grab: return NSCursor.openHandCursor;
+    case C::Grabbing: return NSCursor.closedHandCursor;
+    case C::Copy: return NSCursor.dragCopyCursor;
+    case C::Alias: return NSCursor.dragLinkCursor;
+    case C::ContextMenu: return NSCursor.contextualMenuCursor;
+    case C::EResize: return NSCursor.resizeRightCursor;
+    case C::WResize: return NSCursor.resizeLeftCursor;
+    case C::EwResize:
+    case C::ColResize: return NSCursor.resizeLeftRightCursor;
+    case C::NResize: return NSCursor.resizeUpCursor;
+    case C::SResize: return NSCursor.resizeDownCursor;
+    case C::NsResize:
+    case C::RowResize: return NSCursor.resizeUpDownCursor;
+    case C::None: {
+        // A cursor with no pixels.
+        static NSCursor* none = [[NSCursor alloc] initWithImage:[[NSImage alloc] initWithSize:NSMakeSize(1, 1)]
+                                                        hotSpot:NSZeroPoint];
+        return none;
+    }
+    default: return NSCursor.arrowCursor;
+    }
+}
+}  // namespace
+
+void set_cursor(css::MouseCursor cursor) {
+    g_cursor = ns_cursor(cursor);
+    [g_cursor set];
+}
+
+void set_tooltip(const std::u16string& text) {
+    if (!g_window) return;
+    NSString* s = [[NSString alloc] initWithCharacters:reinterpret_cast<const unichar*>(text.data()) length:text.size()];
+    g_view.toolTip = text.empty() ? nil : s;
 }
 
 void set_title(const std::string& title) {

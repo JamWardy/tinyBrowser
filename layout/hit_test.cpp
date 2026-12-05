@@ -31,7 +31,9 @@ bool in_clip(const std::vector<paint::Rect>& clips, double x, double y) {
 // stacking context; at is its border box's top left.
 const dom::Node* hit_flow(const BlockBox& box, double ax, double ay, double x, double y, bool own) {
     // A box that clips hides what's outside its padding box.
-    bool hit_self = own && box.element;
+    // pointer-events: none takes a box, or text, out of hit testing, but
+    // not what's in it.
+    bool hit_self = own && box.element && box.style->pointer_events == css::PointerEvents::Auto;
     if (clips(box) && !inside(x, y, ax + box.border[kLeft], ay + box.border[kTop],
                               box.width - box.border[kLeft] - box.border[kRight],
                               box.height - box.border[kTop] - box.border[kBottom]))
@@ -47,7 +49,9 @@ const dom::Node* hit_flow(const BlockBox& box, double ax, double ay, double x, d
                 if (const dom::Node* n = hit_flow(*atomic, ax + atomic->x, ay + atomic->y, x, y, true)) return n;
         if (y < ay + line.top || y >= ay + line.top + line.height) continue;
         for (const TextFragment& f : line.fragments)
-            if (x >= ax + f.x && x < ax + f.x + f.width && f.run->node) return f.run->node;
+            if (x >= ax + f.x && x < ax + f.x + f.width && f.run->node &&
+                f.run->style->pointer_events == css::PointerEvents::Auto)
+                return f.run->node;
     }
     if (hit_self && inside(x, y, ax, ay, box.width, box.height)) return box.element;
     return nullptr;
@@ -88,7 +92,9 @@ const dom::Node* hit_context(const BlockBox& root, double x, double y, double sh
     if (const dom::Node* n = hit_flow(root, at.x, at.y, x, y, false)) return n;
     for (auto it = first_level; it != layers.begin();)
         if (const dom::Node* n = hit_layer(**--it, root, x, y, shift, view)) return n;
-    if (root.element && inside(x, y, at.x, at.y, at.width, at.height)) return root.element;
+    if (root.element && root.style->pointer_events == css::PointerEvents::Auto &&
+        inside(x, y, at.x, at.y, at.width, at.height))
+        return root.element;
     return nullptr;
 }
 

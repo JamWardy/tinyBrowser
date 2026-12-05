@@ -291,13 +291,120 @@ public:
     }
 
     void MouseMoved(double x, double y) override {
-        if (!popup_) return;
+        if (!popup_) return pointer_moved(x, y, 0);
         auto row = popup_->row_at(x, y);
         if (row && *row != popup_->highlighted) {
             popup_->highlighted = *row;
             changed();
         }
     }
+
+    void MouseExited() override {
+        if (!doc() || popup_) return;
+        set_hovered(nullptr, 0, 0, 0);
+        end_task();
+    }
+
+private:
+    // ---- The pointer ----
+
+    // The element under the pointer is designated (:hover), and gets
+    // mousemove, after the boundary events if that changed; the cursor
+    // and tooltip follow it.
+    void pointer_moved(double x, double y, int buttons) {
+        if (!boxes_ || !doc()) return;
+        const dom::Node* node = layout::node_at(*boxes_, x, y, scroll_y_, height_);
+        dom::Element* target = outside_shadow(element_of(node));
+        set_hovered(target, x, y, buttons);
+        if (target && target->is_connected()) fire_mouse(u"mousemove", *target, x, y, 0, buttons);
+        update_cursor(node);
+        end_task();
+    }
+
+    // The boundary events, in Chrome's order (Pointer Events' mouse
+    // event order): mouseout at the old element, mouseleave at it and
+    // each ancestor the new one isn't in, innermost first, then
+    // mouseover at the new one, and mouseenter at each ancestor the old
+    // one wasn't in, outermost first.
+    void set_hovered(dom::Element* target, double x, double y, int buttons) {
+        dom::Element* old = doc()->hovered;
+        if (old && !old->is_connected()) old = nullptr;
+        if (old == target) return;
+        doc()->hovered = target;
+        auto chain = [](dom::Element* e) {
+            std::vector<dom::Element*> out;
+            for (; e; e = flat_parent(*e)) out.push_back(e);
+            return out;
+        };
+        std::vector<dom::Element*> from = chain(old), to = chain(target);
+        auto in = [](const std::vector<dom::Element*>& list, dom::Element* e) {
+            return std::find(list.begin(), list.end(), e) != list.end();
+        };
+        if (old) {
+            fire_boundary(u"mouseout", *old, target, x, y, buttons, true);
+            for (dom::Element* e : from)
+                if (!in(to, e) && e->is_connected()) fire_boundary(u"mouseleave", *e, target, x, y, buttons, false);
+        }
+        if (target && target->is_connected()) {
+            fire_boundary(u"mouseover", *target, old, x, y, buttons, true);
+            for (auto it = to.rbegin(); it != to.rend(); ++it)
+                if (!in(from, *it) && (*it)->is_connected())
+                    fire_boundary(u"mouseenter", **it, old, x, y, buttons, false);
+        }
+        update_tooltip(target);
+        rendering_needed();
+    }
+
+    // mouseover and mouseout bubble and can be cancelled; mouseenter and
+    // mouseleave do neither.
+    void fire_boundary(const char16_t* type, dom::Element& target, dom::Element* related, double x, double y,
+                       int buttons, bool bubbles) {
+        bindings::Event* e = new_event(bindings::kInfo_MouseEvent, type, bubbles, bubbles);
+        e->trusted = true;
+        e->buttons = buttons;
+        e->related_target = related;
+        e->page_x = x;
+        e->page_y = y;
+        e->client_x = e->screen_x = x;
+        e->client_y = e->screen_y = y - scroll_y_;
+        bindings::dispatch(*e, target);
+    }
+
+    // cursor at what the pointer is over (CSS Basic User Interface 4
+    // section 5.1.1): auto is text over text or a text control, and the
+    // arrow otherwise.
+    void update_cursor(const dom::Node* node) {
+        css::MouseCursor cursor = css::MouseCursor::Default;
+        if (const dom::Element* e = element_of(node)) {
+            auto it = styles().find(e);
+            cursor = it == styles().end() ? css::MouseCursor::Auto : it->second->cursor;
+            if (cursor == css::MouseCursor::Auto) {
+                dom::Element* control = outside_shadow(const_cast<dom::Element*>(e));
+                bool text = node->type() == dom::Node::Type::Text || as_text_control(control);
+                cursor = text ? css::MouseCursor::Text : css::MouseCursor::Default;
+            }
+        }
+        if (cursor == cursor_) return;
+        cursor_ = cursor;
+        host_.SetCursor(cursor);
+    }
+
+    // The nearest title attribute's text, an empty one meaning none
+    // (HTML 3.2.6.1).
+    void update_tooltip(dom::Element* target) {
+        std::u16string text;
+        bool found = false;
+        for (dom::Element* e = target; e && !found; e = flat_parent(*e))
+            if (auto title = e->attribute(U"title")) {
+                text = u16(*title);
+                found = true;
+            }
+        if (text == tooltip_) return;
+        tooltip_ = text;
+        host_.SetTooltip(text);
+    }
+
+public:
 
     // The wheel scrolls a textarea under the pointer, until it reaches
     // an end.
@@ -1222,6 +1329,8 @@ private:
     double scroll_y_ = 0;  // the window's, as it last said
     bool reduced_motion_ = false;
     bool resize_scheduled_ = false;
+    css::MouseCursor cursor_ = css::MouseCursor::Default;
+    std::u16string tooltip_;
     // User activations so far, and how many there had been when the page
     // last used its history-action activation (HTML 6.4.3).
     int activations_ = 0;

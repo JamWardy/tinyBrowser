@@ -90,6 +90,7 @@ public:
     virtual void mouse_dragged(double x, double y) = 0;
     virtual void mouse_up(double x, double y) = 0;
     virtual void mouse_moved(double x, double y) = 0;
+    virtual void mouse_exited() = 0;
     // The wheel over a point: scroll_window runs if the page didn't
     // scroll something of its own with it, such as a textarea.
     virtual void wheel(double x, double y, double dy, std::function<void()> scroll_window) = 0;
@@ -123,6 +124,10 @@ void run(WindowClient& client);
 bool prefers_reduced_motion();
 
 void set_title(const std::string& title);
+// The cursor over the page, a resolved one (never auto).
+void set_cursor(css::MouseCursor cursor);
+// The page's tooltip, shown when the pointer rests; empty for none.
+void set_tooltip(const std::u16string& text);
 // What the URL box shows, unless it's being edited.
 void set_url(const std::string& url);
 

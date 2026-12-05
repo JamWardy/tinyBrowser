@@ -89,6 +89,14 @@ enum class Display {
     Table, InlineTable, TableRowGroup, TableHeaderGroup, TableFooterGroup, TableRow, TableCell,
     TableColumnGroup, TableColumn, TableCaption,
 };
+// cursor's keywords (CSS Basic User Interface 4 section 5.1.1).
+enum class MouseCursor {
+    Auto, Default, None, ContextMenu, Help, Pointer, Progress, Wait, Cell, Crosshair, Text, VerticalText, Alias,
+    Copy, Move, NoDrop, NotAllowed, Grab, Grabbing, EResize, NResize, NeResize, NwResize, SResize, SeResize,
+    SwResize, WResize, EwResize, NsResize, NeswResize, NwseResize, ColResize, RowResize, AllScroll, ZoomIn, ZoomOut,
+};
+enum class PointerEvents { Auto, None };
+
 // position (CSS Positioned Layout 3).
 enum class Position { Static, Relative, Absolute, Fixed, Sticky };
 enum class BorderStyle { None, Hidden, Solid, Dashed, Dotted, Double, Groove, Ridge, Inset, Outset };
@@ -276,6 +284,8 @@ struct ComputedStyle {
     double outline_offset = 0;
     Overflow overflow_x = Overflow::Visible, overflow_y = Overflow::Visible;
     TextSecurity text_security = TextSecurity::None;
+    MouseCursor cursor = MouseCursor::Auto;
+    PointerEvents pointer_events = PointerEvents::Auto;
 
     std::vector<FontFamily> font_family{{U"serif", true}};
     double font_size = 16;

@@ -133,6 +133,9 @@ public:
     void mouse_moved(double x, double y) override {
         if (renderer_) renderer_->remote.MouseMoved(x, y);
     }
+    void mouse_exited() override {
+        if (renderer_) renderer_->remote.MouseExited();
+    }
     void wheel(double x, double y, double dy, std::function<void()> scroll_window) override {
         if (!renderer_) return scroll_window();
         renderer_->remote.Wheel(x, y, dy, [scroll_window](bool handled) {
@@ -234,6 +237,11 @@ public:
     }
 
     void SetTitle(std::string title) override { platform::set_title(title); }
+    void SetCursor(css::MouseCursor cursor) override {
+        if (cursor == css::MouseCursor::Auto) throw ipc::BadMessage("an auto cursor");
+        platform::set_cursor(cursor);
+    }
+    void SetTooltip(std::u16string text) override { platform::set_tooltip(text); }
     void ScrollTo(double y) override { platform::scroll_to(y); }
     void ScrollIntoView(double top, double bottom) override { platform::scroll_into_view(top, bottom); }
 
